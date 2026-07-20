@@ -1,0 +1,423 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+@custom-variant dark (&:is(.dark *));
+
+/* Pixelated Geist — a square redraw of Geist (asset from the iris project),
+   used only for the wordmark. Body/UI text stays Geist; data stays Geist Mono. */
+@font-face {
+  font-family: "Geist Pixel";
+  font-weight: 400 600;
+  font-display: swap;
+  src: url("/GeistPixel-Square.woff2") format("woff2");
+}
+
+:root {
+  /* Base chrome — near-monochrome dev-tool palette (default), light. Hue is
+     reserved for semantics (success/warning/destructive/info). The warm
+     "Claude" palette is opt-in: see [data-palette="claude"] below. */
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.145 0 0);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.145 0 0);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.145 0 0);
+  --primary: oklch(0.205 0 0);
+  --primary-foreground: oklch(0.985 0 0);
+  --secondary: oklch(0.97 0 0);
+  --secondary-foreground: oklch(0.205 0 0);
+  --muted: oklch(0.97 0 0);
+  --muted-foreground: oklch(0.556 0 0);
+  --accent: oklch(0.97 0 0);
+  --accent-foreground: oklch(0.205 0 0);
+  --destructive: oklch(0.577 0.245 27.325);
+  --border: oklch(0.922 0 0);
+  --input: oklch(0.922 0 0);
+  --ring: oklch(0.708 0 0);
+  --brand: oklch(0.205 0 0);
+  --chart-1: oklch(0.87 0 0);
+  --chart-2: oklch(0.556 0 0);
+  --chart-3: oklch(0.439 0 0);
+  --chart-4: oklch(0.371 0 0);
+  --chart-5: oklch(0.269 0 0);
+  --radius: 0.625rem;
+  --sidebar: oklch(0.985 0 0);
+  --sidebar-foreground: oklch(0.145 0 0);
+  --sidebar-primary: oklch(0.205 0 0);
+  --sidebar-primary-foreground: oklch(0.985 0 0);
+  --sidebar-accent: oklch(0.97 0 0);
+  --sidebar-accent-foreground: oklch(0.205 0 0);
+  --sidebar-border: oklch(0.922 0 0);
+  --sidebar-ring: oklch(0.708 0 0);
+  --success: #22c55e;
+  --warning: #eab308;
+  --info: #3b82f6;
+  --violet: #8b5cf6;
+  --terminal-bg: oklch(0.97 0 0);
+  --terminal-fg: oklch(0.205 0 0);
+  --terminal-border: oklch(0.922 0 0);
+
+  /* Explain-mode palette — shared across palettes (semantic educational accents, light). */
+  --cat-accent: #d97757;
+  --cat-badge-committed: #3d6b2e;
+  --cat-badge-gitignored: #b85c3a;
+  --cat-badge-local: #5e5d59;
+  --cat-badge-autogen: #b07520;
+  --cat-when: #4a7fb5;
+  --cat-when-bg: rgba(106, 155, 204, 0.06);
+  --cat-when-border: rgba(106, 155, 204, 0.16);
+
+  /* Context-meter startup-floor categories — validated categorical palette
+     (dataviz skill), light steps (surface ~#fff). Each slice also carries a text
+     label, so the sub-3:1 hues satisfy the relief rule. */
+  --ctx-system: #2a78d6;
+  --ctx-memory: #008300;
+  --ctx-skills: #e87ba4;
+  --ctx-tools: #eda100;
+  --ctx-agents: #1baf7a;
+  --ctx-mcp: #4a3aa7;
+}
+
+.dark {
+  /* Base chrome — near-monochrome dev-tool palette (default), dark. Three-tier
+     surface ladder: #0a0a0a → #141414 → #1a1a1a, with translucent-white
+     hairline borders. */
+  --background: #0a0a0a;
+  --foreground: #e5e5e5;
+  --card: #141414;
+  --card-foreground: #e5e5e5;
+  --popover: #141414;
+  --popover-foreground: #e5e5e5;
+  --primary: oklch(0.922 0 0);
+  --primary-foreground: oklch(0.205 0 0);
+  --secondary: #1a1a1a;
+  --secondary-foreground: #e5e5e5;
+  --muted: #1a1a1a;
+  --muted-foreground: #737373;
+  --accent: #1a1a1a;
+  --accent-foreground: #e5e5e5;
+  --destructive: #ef4444;
+  --border: oklch(1 0 0 / 10%);
+  --input: oklch(1 0 0 / 15%);
+  --ring: oklch(0.556 0 0);
+  --brand: oklch(0.922 0 0);
+  --chart-1: oklch(0.87 0 0);
+  --chart-2: oklch(0.556 0 0);
+  --chart-3: oklch(0.439 0 0);
+  --chart-4: oklch(0.371 0 0);
+  --chart-5: oklch(0.269 0 0);
+  --sidebar: #141414;
+  --sidebar-foreground: #e5e5e5;
+  --sidebar-primary: oklch(0.922 0 0);
+  --sidebar-primary-foreground: oklch(0.205 0 0);
+  --sidebar-accent: #1a1a1a;
+  --sidebar-accent-foreground: #e5e5e5;
+  --sidebar-border: oklch(1 0 0 / 10%);
+  --sidebar-ring: oklch(0.556 0 0);
+  --success: #22c55e;
+  --warning: #eab308;
+  --info: #60a5fa;
+  --violet: #a78bfa;
+  --terminal-bg: #0a0a0a;
+  --terminal-fg: #e5e5e5;
+  --terminal-border: oklch(1 0 0 / 10%);
+
+  /* Explain-mode palette (dark). */
+  --cat-accent: #e08a6b;
+  --cat-badge-committed: #6fa85c;
+  --cat-badge-gitignored: #e08a60;
+  --cat-badge-local: #9c9a92;
+  --cat-badge-autogen: #e8a45c;
+  --cat-when: #8bb4e0;
+  --cat-when-bg: rgba(106, 155, 204, 0.08);
+  --cat-when-border: rgba(106, 155, 204, 0.18);
+
+  /* Context-meter startup-floor categories — validated categorical palette
+     (dataviz skill), dark steps (surface ~#232221). All clear 3:1 on dark. */
+  --ctx-system: #3987e5;
+  --ctx-memory: #008300;
+  --ctx-skills: #d55181;
+  --ctx-tools: #c98500;
+  --ctx-agents: #199e70;
+  --ctx-mcp: #9085e9;
+}
+
+/* Warm "Claude"/Anthropic docs palette — opt-in via the palette toggle
+   (data-palette="claude" on <html>). Same token names as the monochrome base,
+   so no component changes; the values just resolve differently. Both the light
+   and dark blocks define the full base-chrome set so nothing leaks across
+   modes. Explain-mode --cat-* tokens are intentionally shared (not redefined). */
+[data-palette="claude"] {
+  --background: #FAFAF7;
+  --foreground: #141413;
+  --card: #FFFFFF;
+  --card-foreground: #141413;
+  --popover: #FFFFFF;
+  --popover-foreground: #141413;
+  --primary: #141413;
+  --primary-foreground: #FAFAF7;
+  --secondary: #F0EEE6;
+  --secondary-foreground: #141413;
+  --muted: #F0EEE6;
+  --muted-foreground: #73726C;
+  --accent: #F0EEE6;
+  --accent-foreground: #141413;
+  --destructive: #B3402A;
+  --border: #E8E6DC;
+  --input: #E8E6DC;
+  --ring: #D97757;
+  --brand: #D97757;
+  --chart-1: #D97757;
+  --chart-2: #6A9BCC;
+  --chart-3: #788C5D;
+  --chart-4: #D4A843;
+  --chart-5: #9B7BC4;
+  --sidebar: #F5F4ED;
+  --sidebar-foreground: #141413;
+  --sidebar-primary: #D97757;
+  --sidebar-primary-foreground: #FFFFFF;
+  --sidebar-accent: #F0EEE6;
+  --sidebar-accent-foreground: #141413;
+  --sidebar-border: #E8E6DC;
+  --sidebar-ring: #D97757;
+  --success: #3d6b2e;
+  --warning: #b07520;
+  --info: #4a7fb5;
+  --violet: #9B7BC4;
+  --terminal-bg: #F5F4ED;
+  --terminal-fg: #141413;
+  --terminal-border: #E8E6DC;
+}
+
+.dark[data-palette="claude"] {
+  --background: #1a1918;
+  --foreground: #e8e6dc;
+  --card: #232221;
+  --card-foreground: #e8e6dc;
+  --popover: #232221;
+  --popover-foreground: #e8e6dc;
+  --primary: #e8e6dc;
+  --primary-foreground: #1a1918;
+  --secondary: #2e2d2b;
+  --secondary-foreground: #e8e6dc;
+  --muted: #2e2d2b;
+  --muted-foreground: #9c9a92;
+  --accent: #2e2d2b;
+  --accent-foreground: #e8e6dc;
+  --destructive: #e0664a;
+  --border: #3a3936;
+  --input: #3a3936;
+  --ring: #D97757;
+  --brand: #E08A6B;
+  --chart-1: #e08a6b;
+  --chart-2: #8bb4e0;
+  --chart-3: #8fa876;
+  --chart-4: #e8a45c;
+  --chart-5: #b79bdc;
+  --sidebar: #141413;
+  --sidebar-foreground: #e8e6dc;
+  --sidebar-primary: #D97757;
+  --sidebar-primary-foreground: #1a1918;
+  --sidebar-accent: #2e2d2b;
+  --sidebar-accent-foreground: #e8e6dc;
+  --sidebar-border: #3a3936;
+  --sidebar-ring: #D97757;
+  --success: #6fa85c;
+  --warning: #e8a45c;
+  --info: #8bb4e0;
+  --violet: #b79bdc;
+  --terminal-bg: #0d0d0c;
+  --terminal-fg: #e8e6dc;
+  --terminal-border: #2e2d2b;
+}
+
+body {
+  font-family: system-ui, -apple-system, sans-serif;
+  margin: 0;
+  overflow: hidden;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 3px;
+}
+
+@theme inline {
+  --font-heading: var(--font-sans);
+  --font-sans: var(--font-sans);
+  --font-pixel: "Geist Pixel", var(--font-sans);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-brand: var(--brand);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-foreground: var(--foreground);
+  --color-background: var(--background);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-info: var(--info);
+  --color-violet: var(--violet);
+  --color-terminal-bg: var(--terminal-bg);
+  --color-terminal-fg: var(--terminal-fg);
+  --color-terminal-border: var(--terminal-border);
+  --font-mono: var(--font-mono);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
+  html {
+    @apply font-sans;
+  }
+}
+
+button {
+  cursor: pointer;
+}
+
+/* Palette-aware logomark: the alstroemeria flower for the default/monochrome
+   palette, the Claude spark for the Claude palette. Both marks are in the DOM;
+   data-palette (set before paint) picks which shows — no flash, no JS. */
+.logo-mark-claude {
+  display: none;
+}
+[data-palette="claude"] .logo-mark-generic {
+  display: none;
+}
+[data-palette="claude"] .logo-mark-claude {
+  display: inline-block;
+}
+
+.json-key {
+  color: #d6409f;
+}
+.json-string {
+  color: #067a6e;
+}
+.json-number,
+.json-bool,
+.json-null {
+  color: #0070c0;
+}
+.json-punct {
+  color: #6b7280;
+}
+
+:is(.dark *).json-key {
+  color: #ff4d8d;
+}
+:is(.dark *).json-string {
+  color: #00ca50;
+}
+:is(.dark *).json-number,
+:is(.dark *).json-bool,
+:is(.dark *).json-null {
+  color: #47a8ff;
+}
+:is(.dark *).json-punct {
+  color: #a1a1a1;
+}
+
+@keyframes shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+.shimmer-text {
+  background: linear-gradient(
+    90deg,
+    currentColor 25%,
+    color-mix(in srgb, currentColor 40%, transparent) 50%,
+    currentColor 75%
+  );
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: shimmer 2s ease-in-out infinite;
+}
+
+/* Scrubber slider: hairline token track + accent thumb (accent set per-view via --meter-accent). */
+.meter-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 9999px;
+  background: color-mix(in oklab, var(--foreground) 12%, transparent);
+}
+.meter-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 9999px;
+  background: var(--meter-accent, var(--foreground));
+}
+.meter-slider::-moz-range-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: color-mix(in oklab, var(--foreground) 12%, transparent);
+}
+.meter-slider::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border: none;
+  border-radius: 9999px;
+  background: var(--meter-accent, var(--foreground));
+}
+
+/* iOS Safari auto-zooms the page when a focused input's font-size is under
+   16px. The dense desktop UI uses 12px inputs, so on touch devices bump every
+   text field to 16px to keep the viewport stable. */
+@media (hover: none) and (pointer: coarse) {
+  input,
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
+}

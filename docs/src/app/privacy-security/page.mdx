@@ -1,0 +1,31 @@
+export const metadata = {
+  title: "Privacy & security",
+};
+
+# Privacy & security
+
+Everything stays on your machine. `claude-directory` is designed to be a read-only window onto `~/.claude`, not an editor or an agent.
+
+## Read-only by design
+
+- The API is **GET-only**. It has no side effects — it never writes files, opens editors, or runs commands on your behalf.
+- File reads are **capped at 2 MB**, so a stray large file cannot exhaust memory.
+- Path access is **sandboxed to `~/.claude`** (or the home named by `CLAUDE_CONFIG_DIR`). It cannot read arbitrary paths elsewhere on disk.
+
+## No network, no telemetry
+
+The dashboard makes **no outbound network calls** and sends **no telemetry**. Nothing about your Claude home leaves your machine.
+
+## Local by default
+
+By default the dashboard binds only to `127.0.0.1`, so it is reachable only from the machine it runs on.
+
+## Opting in to LAN exposure
+
+`--lan` is an explicit opt-in that binds all interfaces (`0.0.0.0`) so other devices on your network can reach the dashboard. When you use it, the CLI prints the stable LAN URL and a warning, because this serves your `~/.claude` — sessions, transcripts, settings — to **everyone on the network with no authentication**.
+
+```bash
+claude-directory start --lan
+```
+
+> Use `--lan` only on trusted networks. Omit it to keep the dashboard local. Use `--host ADDR` if you need to bind a specific address instead of all interfaces.

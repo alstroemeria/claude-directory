@@ -1,0 +1,72 @@
+export const metadata = {
+  title: "CLI reference",
+};
+
+# CLI reference
+
+```bash
+claude-directory [start|stop|status|restart] [--port N] [--prod] [--lan | --host ADDR]
+claude-directory dashboard <start|stop|status|restart> [--port N] [--prod] [--lan | --host ADDR]
+claude-directory --help | --version
+```
+
+Running `claude-directory` with no command (or with only flags) defaults to `start`.
+
+## Commands
+
+| Command | Description |
+| --- | --- |
+| `start` | Launch the dashboard in the background. Prints the URL, mode, and log path. If it is already running, prints the existing pid and URL instead of starting a second copy. |
+| `stop` | Stop the running dashboard (`SIGTERM`) and clear its pid/port state. |
+| `status` | Report whether the dashboard is running, its pid, and its URL. Cleans up a stale pid file if the process is gone. |
+| `restart` | Run `stop` then `start` with the same flags. |
+
+### `dashboard` subcommand
+
+Every command is also available under a `dashboard` namespace, which behaves identically:
+
+```bash
+claude-directory dashboard start
+claude-directory dashboard status
+claude-directory dashboard stop
+claude-directory dashboard restart
+```
+
+## Flags
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--port N` | `4849` | Port to serve on. Non-default Claude homes get a deterministic default in the `4850–4949` range instead (see below). |
+| `--prod` | off | Run in production mode. When running from source this selects `next start` over `next dev`; the packaged standalone server always runs in production. |
+| `--lan` | off | Bind all interfaces (`0.0.0.0`) so other devices on your network can reach the dashboard. Exposes `~/.claude` with no authentication — trusted networks only. |
+| `--host ADDR` | `127.0.0.1` | Bind a specific address. `--lan` is shorthand for `--host 0.0.0.0`. |
+| `--help`, `-h` | — | Print usage and exit. |
+| `--version`, `-v` | — | Print the package version and exit. |
+
+## Per-home state and deterministic ports
+
+State is keyed by `CLAUDE_CONFIG_DIR`. Each distinct Claude home gets its own pid, port, and log files (stored under `~/.claude-directory`), so you can run one dashboard per home side by side without conflicts.
+
+- The **default** home (`CLAUDE_CONFIG_DIR` unset) uses port **4849**.
+- A **non-default** home gets a deterministic default port in the **4850–4949** range, derived by hashing the resolved config path. The same path always maps to the same port, so LAN links stay stable across restarts.
+
+Override any of these with `--port N`. See [Configuration](/configuration) for the full `CLAUDE_CONFIG_DIR` semantics.
+
+## Examples
+
+```bash
+# Start on the default port and open http://localhost:4849
+claude-directory start
+
+# Start on a custom port
+claude-directory start --port 5000
+
+# Expose to your LAN (trusted networks only)
+claude-directory start --lan
+
+# Bind a specific address
+claude-directory start --host 192.168.1.20
+
+# Run a dashboard for a non-default Claude home
+CLAUDE_CONFIG_DIR=/path/to/claude-home claude-directory start
+```

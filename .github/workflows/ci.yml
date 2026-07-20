@@ -1,0 +1,42 @@
+name: CI
+
+# Verifies the app builds and the packaged standalone runtime is producible.
+# Runs on PRs and pushes to main so a broken build is caught before release.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build standalone
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build
+        run: pnpm run build
+
+      - name: Prepare standalone runtime
+        run: node scripts/prepare-standalone.mjs
+
+      - name: Smoke-check the CLI
+        run: node ./bin/claude-directory.js --version

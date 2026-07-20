@@ -1,0 +1,39 @@
+export const metadata = {
+  title: "Overview",
+};
+
+# claude-directory
+
+Explore your Claude Code home — a read-only local dashboard for browsing `~/.claude`, with an **explain mode** that mirrors Anthropic's official [.claude directory docs](https://code.claude.com/docs/en/claude-directory).
+
+> Unofficial, community-built. Not affiliated with or endorsed by Anthropic.
+
+## What it is
+
+`claude-directory` runs a small dashboard on your machine that reads the contents of your Claude Code home directory (`~/.claude`) and presents it in a browser. Nothing is uploaded and nothing is changed — it is a window onto files that already exist on disk.
+
+Everything stays local. The dashboard is read-only, makes no outbound network calls, sends no telemetry, and by default binds only to `127.0.0.1`.
+
+## Try it
+
+```bash
+npx @alstroemeria/claude-directory
+```
+
+This starts the dashboard at [http://localhost:4849](http://localhost:4849). No install step, no configuration.
+
+## What it shows
+
+- Sessions and transcripts, including a per-session context and cost meter
+- Agents, skills, hooks, commands, settings, memory, todos, plans, teams, and history
+- `CLAUDE.md` files
+- **Explain mode** — an educational overlay that annotates every entry in `~/.claude` with what it does and when Claude loads it, aligned with Anthropic's official docs
+
+## Where to go next
+
+- [Quick start](/quick-start) — the npx one-liner and the global CLI.
+- [Installation](/installation) — npx, npm, Homebrew, and from source.
+- [Explain mode](/explain-mode) — the educational overlay over your Claude home.
+- [CLI reference](/cli-reference) — every command and flag.
+- [Configuration](/configuration) — `CLAUDE_CONFIG_DIR` and per-home state.
+- [Privacy & security](/privacy-security) — the read-only, local-first model.

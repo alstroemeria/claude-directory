@@ -1,0 +1,168 @@
+name: Release
+
+# Publishes @alstroemeria/claude-directory to npm whenever the version in
+# package.json is bumped above what npm already has, then cuts a matching
+# GitHub release. Optionally bumps a Homebrew tap formula (see update-homebrew).
+#
+# One-time setup to enable publishing (until then the publish job is SKIPPED,
+# not failed, so pushes stay green):
+#   1. Add an NPM_TOKEN repo secret (npm automation token).
+#   2. Set a repo variable NPM_PUBLISH=true.
+#   3. To also get npm provenance, make this repo PUBLIC and add `--provenance`
+#      back to the publish command below (provenance requires a public repo).
+# The build (next build + prepare-standalone) runs via the package's
+# prepublishOnly script during `pnpm publish`.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency: ${{ github.workflow }}-${{ github.ref }}
+
+permissions:
+  contents: read
+
+jobs:
+  check-release:
+    name: Check for new version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      should_release: ${{ steps.check.outputs.should_release }}
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Compare package.json version to npm
+        id: check
+        run: |
+          LOCAL_VERSION=$(node -p "require('./package.json').version")
+          PKG_NAME=$(node -p "require('./package.json').name")
+          echo "Package: $PKG_NAME"
+          echo "Local version: $LOCAL_VERSION"
+
+          NPM_VERSION=$(npm view "$PKG_NAME" version 2>/dev/null || echo "0.0.0")
+          echo "npm version: $NPM_VERSION"
+
+          if [ "$LOCAL_VERSION" != "$NPM_VERSION" ]; then
+            echo "Version changed: $NPM_VERSION -> $LOCAL_VERSION"
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Version unchanged on npm, skipping publish"
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "version=$LOCAL_VERSION" >> "$GITHUB_OUTPUT"
+
+  publish:
+    name: Publish to npm and GitHub
+    needs: check-release
+    # Gated on NPM_PUBLISH so it stays skipped (not failed) until you opt in.
+    if: needs.check-release.outputs.should_release == 'true' && vars.NPM_PUBLISH == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write # create the GitHub release
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # `pnpm publish` runs the package's prepublishOnly script, which does
+      # `next build && node scripts/prepare-standalone.mjs`, so the packaged
+      # .next/standalone runtime is rebuilt fresh here.
+      # Add `--provenance` once this repo is public (provenance requires it, and
+      # the id-token: write permission).
+      - name: Publish to npm
+        run: pnpm publish --no-git-checks --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+      - name: Create GitHub release
+        run: |
+          TAG="v${{ needs.check-release.outputs.version }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists, skipping"
+          else
+            gh release create "$TAG" --title "$TAG" --generate-notes
+          fi
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # Optional: bump the Homebrew tap formula after a successful publish.
+  # Enable by setting a repo variable HOMEBREW_TAP_REPO (e.g. "alstroemeria/homebrew-tap")
+  # and a secret HOMEBREW_TAP_TOKEN (a PAT with contents:write on that tap repo).
+  # Leave the variable unset to skip this job entirely.
+  update-homebrew:
+    name: Bump Homebrew formula
+    needs: [check-release, publish]
+    if: needs.check-release.outputs.should_release == 'true' && vars.HOMEBREW_TAP_REPO != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Resolve tarball URL and sha256
+        id: tarball
+        run: |
+          VERSION="${{ needs.check-release.outputs.version }}"
+          URL="https://registry.npmjs.org/@alstroemeria/claude-directory/-/claude-directory-${VERSION}.tgz"
+          echo "Tarball: $URL"
+          # npm can take a moment to propagate the new tarball after publish.
+          for i in $(seq 1 12); do
+            if curl -fsSL "$URL" -o pkg.tgz; then
+              echo "Downloaded on attempt $i"
+              break
+            fi
+            echo "Not available yet (attempt $i), retrying..."
+            sleep 15
+          done
+          if [ ! -f pkg.tgz ]; then
+            echo "Tarball never became available: $URL"
+            exit 1
+          fi
+          SHA=$(sha256sum pkg.tgz | awk '{print $1}')
+          echo "sha256=$SHA"
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout tap repo
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.HOMEBREW_TAP_REPO }}
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: tap
+
+      - name: Update formula
+        run: |
+          VERSION="${{ needs.check-release.outputs.version }}"
+          FORMULA="tap/Formula/claude-directory.rb"
+          if [ ! -f "$FORMULA" ]; then
+            echo "Formula not found at $FORMULA — create it in the tap repo first."
+            exit 1
+          fi
+          sed -i -E "s|^(\s*url )\".*\"|\1\"${{ steps.tarball.outputs.url }}\"|" "$FORMULA"
+          sed -i -E "s|^(\s*sha256 )\".*\"|\1\"${{ steps.tarball.outputs.sha }}\"|" "$FORMULA"
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/claude-directory.rb
+          if git diff --cached --quiet; then
+            echo "Formula already up to date"
+          else
+            git commit -m "claude-directory ${VERSION}"
+            git push
+          fi

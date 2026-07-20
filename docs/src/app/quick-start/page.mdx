@@ -1,0 +1,50 @@
+export const metadata = {
+  title: "Quick start",
+};
+
+# Quick start
+
+## Run without installing
+
+```bash
+npx @alstroemeria/claude-directory
+```
+
+This starts the dashboard and serves it at [http://localhost:4849](http://localhost:4849). Open that URL in your browser to explore your `~/.claude` home.
+
+## Install globally
+
+If you plan to use it regularly, install the package globally and drive it with the `claude-directory` command:
+
+```bash
+npm i -g @alstroemeria/claude-directory
+claude-directory start
+claude-directory status
+claude-directory stop
+claude-directory restart
+```
+
+- `start` launches the dashboard in the background and prints its URL.
+- `status` reports whether it is running and on which port.
+- `stop` shuts it down.
+- `restart` stops and starts it again.
+
+## Choose a different port
+
+The default port is `4849`. Use `--port N` to pick another:
+
+```bash
+claude-directory start --port 5000
+```
+
+## Reach it from another device
+
+By default the dashboard binds to `127.0.0.1` (this machine only). To reach it from another device on your network — your phone, say — start it with `--lan`:
+
+```bash
+claude-directory start --lan
+```
+
+It prints a `http://<your-ip>:<port>` link. Because the port is deterministic, that link stays the same across restarts.
+
+> **Heads up:** `--lan` serves your `~/.claude` to everyone on the network with no authentication. Use it only on trusted networks. See [Privacy & security](/privacy-security).

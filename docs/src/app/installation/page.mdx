@@ -1,0 +1,53 @@
+export const metadata = {
+  title: "Installation",
+};
+
+# Installation
+
+`claude-directory` requires **Node.js >= 20.9**. Pick whichever method suits you.
+
+## npx (no install)
+
+The fastest way to try it. Downloads and runs the latest version without adding anything to your global environment:
+
+```bash
+npx @alstroemeria/claude-directory
+```
+
+The dashboard starts at [http://localhost:4849](http://localhost:4849).
+
+## Global npm
+
+Install the CLI globally to get a persistent `claude-directory` command:
+
+```bash
+npm i -g @alstroemeria/claude-directory
+claude-directory start
+```
+
+Then use `status`, `stop`, and `restart` to manage the running dashboard. See the [CLI reference](/cli-reference) for every command and flag.
+
+## Homebrew
+
+On macOS you can install from the project's tap:
+
+```bash
+brew install alstroemeria/tap/claude-directory
+```
+
+Note the `alstroemeria/tap` prefix — it tells Homebrew to add the project's tap before installing the formula.
+
+## From source
+
+Clone the repository and work with the Next.js app directly:
+
+```bash
+pnpm install
+pnpm dev                 # port 3000
+pnpm build && node scripts/prepare-standalone.mjs
+```
+
+- `pnpm dev` runs the dashboard in development mode on port 3000.
+- `pnpm build && node scripts/prepare-standalone.mjs` builds and prepares the packaged standalone server — the same artifact the published package ships.
+
+Windows is not yet tested for v0.1.x.

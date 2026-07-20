@@ -1,0 +1,24 @@
+export const metadata = {
+  title: "Explain mode",
+};
+
+# Explain mode
+
+Explain mode is an educational overlay. When enabled, the dashboard annotates every entry in your `~/.claude` home with a plain-language description of what it does and when Claude Code loads it — turning a directory of opaque files into a guided tour of your Claude setup.
+
+## What it annotates
+
+Explain mode covers the things that live in a Claude Code home, including:
+
+- Sessions and transcripts
+- Agents, skills, hooks, and commands
+- Settings, memory, todos, plans, teams, and history
+- `CLAUDE.md` files
+
+For each, it explains the role the file plays and the point in Claude Code's lifecycle at which it is read.
+
+## Aligned with Anthropic's docs
+
+The annotations mirror Anthropic's official documentation for the `.claude` directory, so what you read in explain mode matches how Claude Code actually treats each file. For the authoritative reference, see Anthropic's [.claude directory docs](https://code.claude.com/docs/en/claude-directory).
+
+> Unofficial, community-built. Not affiliated with or endorsed by Anthropic. Explain mode summarizes Anthropic's public documentation; always defer to the official docs.

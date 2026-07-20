@@ -1,0 +1,38 @@
+export const metadata = {
+  title: "Configuration",
+};
+
+# Configuration
+
+## `CLAUDE_CONFIG_DIR`
+
+By default `claude-directory` reads the standard Claude Code home at `~/.claude`. To point it at a different home, set `CLAUDE_CONFIG_DIR` — the same environment variable Claude Code itself honors, with the same semantics:
+
+```bash
+CLAUDE_CONFIG_DIR=/path/to/claude-home claude-directory start
+```
+
+The path is resolved to an absolute path before use. When set, the CLI prints the resolved Claude config directory alongside the dashboard status so you can confirm which home you are viewing.
+
+## Per-home state
+
+Dashboard state is isolated per Claude home. Each distinct `CLAUDE_CONFIG_DIR` gets its own set of state files, stored under `~/.claude-directory`:
+
+- a **pid** file (the running process)
+- a **port** file (the port it bound)
+- a **log** file (its output)
+
+The files are suffixed with a short hash of the resolved config path, so running a dashboard for one home never clobbers another. This lets you run one dashboard per Claude home side by side.
+
+## Deterministic default ports
+
+The default port depends on which home you are viewing:
+
+- The **default** home (`CLAUDE_CONFIG_DIR` unset) uses port **4849**.
+- A **non-default** home gets a deterministic default port in the **4850–4949** range, derived by hashing the resolved config path.
+
+Because the port is a pure function of the path, the same home always lands on the same port across restarts — which keeps LAN links stable. Override the choice at any time with `--port N`:
+
+```bash
+CLAUDE_CONFIG_DIR=/path/to/claude-home claude-directory start --port 5100
+```
