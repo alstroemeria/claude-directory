@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { readFileText } from "@/lib/tree";
+import { apiError } from "@/lib/api-error";
 
 export const dynamic = "force-dynamic";
 
@@ -13,7 +14,6 @@ export async function GET(req: Request) {
     const data = await readFileText(p);
     return NextResponse.json(data);
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "read failed";
-    return NextResponse.json({ error: msg }, { status: 400 });
+    return apiError(err);
   }
 }

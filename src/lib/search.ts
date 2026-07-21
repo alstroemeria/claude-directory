@@ -777,9 +777,12 @@ export function ensureAutoIndex(): void {
     globals.autoIndexTimer = null;
     return;
   }
-  const tick = () => {
-    // qmd failed to load once — don't burn a cycle every interval.
-    if (globals.store === null && !remoteUrl()) return;
+  const tick = async () => {
+    // Remote mode indexes on the server; a local tick must not write anything
+    // (no corpus export, no cache) unless the engine is actually loadable.
+    // Probing the store first means a machine where search is disabled or qmd
+    // failed to load stays completely read-only — no side effects, no writes.
+    if (!remoteUrl() && !(await getStore())) return;
     startIndexBuild({ embed: true });
   };
   const timer = setInterval(tick, seconds * 1000);

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { readPaste } from "@/lib/history";
+import { apiError } from "@/lib/api-error";
 
 export const dynamic = "force-dynamic";
 
@@ -13,7 +14,6 @@ export async function GET(req: Request) {
     const { content, truncated } = await readPaste(hash);
     return NextResponse.json({ hash, content, truncated });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "read failed";
-    return NextResponse.json({ error: msg }, { status: 500 });
+    return apiError(err);
   }
 }

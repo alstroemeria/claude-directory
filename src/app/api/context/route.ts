@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { readSessionUsage } from "@/lib/context-meter";
+import { apiError } from "@/lib/api-error";
 
 export const dynamic = "force-dynamic";
 
@@ -14,7 +15,6 @@ export async function GET(req: Request) {
     const { turns, model, compactions, startup } = await readSessionUsage(project, id);
     return NextResponse.json({ turns, model, compactions, startup });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "read failed";
-    return NextResponse.json({ error: msg }, { status: 500 });
+    return apiError(err);
   }
 }

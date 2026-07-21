@@ -13,9 +13,22 @@ export type TreeEntry = {
   count?: number;
 };
 
-export function isInsideClaude(absPath: string): boolean {
-  const rel = path.relative(claudeDir, absPath);
+function isUnder(root: string, absPath: string): boolean {
+  const rel = path.relative(root, absPath);
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+export function isInsideClaude(absPath: string): boolean {
+  return isUnder(claudeDir, absPath);
+}
+
+// realpath(~/.claude), resolved once. Used to prefix-check *resolved* paths so
+// the symlink guard doesn't false-reject when the home itself sits behind a
+// symlink (e.g. /Users vs /private/var on macOS, or a symlinked $HOME).
+let realClaudeDirPromise: Promise<string> | undefined;
+function realClaudeDir(): Promise<string> {
+  realClaudeDirPromise ??= fs.realpath(claudeDir).catch(() => claudeDir);
+  return realClaudeDirPromise;
 }
 
 /**
@@ -23,10 +36,28 @@ export function isInsideClaude(absPath: string): boolean {
  * inside ~/.claude. Otherwise it must be an allowed project path (a project's
  * `.claude/` subtree or one of its whitelisted root files), resolved and
  * prefix-checked server-side against the projects on disk.
+ *
+ * Both checks run twice: once on the literal path (rejects `../` traversal and
+ * absolute outside paths up front) and once on its `realpath`. The second pass
+ * is what stops a *symlink* that lives inside an allowed root but resolves
+ * outside it — `fs.open`/`fs.stat`/`readdir` follow symlinks, so without it a
+ * link under ~/.claude pointing at, say, ~/.ssh would be readable.
  */
 export async function assertReadable(absPath: string): Promise<void> {
-  if (isInsideClaude(absPath)) return;
-  if (await isAllowedProjectPath(absPath)) return;
+  if (!isInsideClaude(absPath) && !(await isAllowedProjectPath(absPath))) {
+    throw new Error("path is outside allowed roots");
+  }
+  let real: string;
+  try {
+    real = await fs.realpath(absPath);
+  } catch {
+    // Doesn't exist yet — nothing to follow; the caller's stat/open surfaces
+    // the ENOENT, which apiError() maps to 404.
+    return;
+  }
+  if (real === absPath) return; // no symlink anywhere in the chain
+  if (isUnder(await realClaudeDir(), real)) return;
+  if (await isAllowedProjectPath(real)) return;
   throw new Error("path is outside allowed roots");
 }
 

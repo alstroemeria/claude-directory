@@ -38,7 +38,7 @@
   },
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "next build --webpack",
     "start": "next start",
     "dashboard": "node ./bin/claude-directory.js dashboard",
     "dashboard:start": "node ./bin/claude-directory.js dashboard start",
@@ -48,7 +48,7 @@
     "audit:analyze": "tsx scripts/audit/analyze.ts",
     "audit:report": "tsx scripts/audit/report.ts",
     "token-audit": "tsx scripts/audit/collect.ts --verify && tsx scripts/audit/analyze.ts --validate && tsx scripts/audit/report.ts",
-    "prepublishOnly": "next build && node scripts/prepare-standalone.mjs"
+    "prepublishOnly": "next build --webpack && node scripts/prepare-standalone.mjs"
   },
   "devDependencies": {
     "@radix-ui/react-popover": "^1.1.15",
