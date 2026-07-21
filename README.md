@@ -14,6 +14,13 @@ npx @alstroemeria/claude-directory
 
 This starts the dashboard at [http://localhost:4849](http://localhost:4849) and serves your `~/.claude` read-only.
 
+Verify it's up, then stop it when you're done:
+
+```bash
+claude-directory status     # → Dashboard running (pid …) at http://localhost:4849
+claude-directory stop
+```
+
 ## Installation
 
 ### Global (npm)
