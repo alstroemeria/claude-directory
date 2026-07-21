@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { ChevronLeft, PanelLeftClose } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
@@ -377,44 +377,91 @@ export function DetailHeader({
   );
 }
 
-// Best-effort "open in editor" via each editor's URL scheme. A link no-ops
-// gracefully when that editor isn't installed, so no setup is assumed. We
-// deliberately do NOT open files through a server route: the dashboard is
-// read-only / GET-only with no side effects (and `--lan` can expose it to the
-// network), so spawning an editor process server-side is out of scope.
-// "copy path" is the universal fallback that works on every setup.
-const EDITOR_SCHEMES: { label: string; href: (p: string) => string }[] = [
-  { label: "VS Code", href: (p) => `vscode://file${p}` },
-  { label: "Cursor", href: (p) => `cursor://file${p}` },
-  { label: "Zed", href: (p) => `zed://file${p}` },
-];
+// "Open in editor" via each editor's URL scheme. The launching CLI knows which
+// editors this machine has, so the server (`/api/editors`) probes PATH and
+// $VISUAL/$EDITOR and we render ONLY what's actually installed — no dead links.
+// A terminal editor ($EDITOR=nvim etc.) has no URL scheme a browser can invoke,
+// so it's offered as a copy-able command. Opening still happens client-side via
+// the URL scheme; the server never spawns an editor process, keeping the
+// dashboard read-only / GET-only even when `--lan` exposes it. "copy path" is
+// the universal fallback that works on every setup.
+type EditorLink = { label: string; scheme: string };
+type EditorInfo = { editors: EditorLink[]; terminalEditor: string | null };
+
+const EMPTY_EDITORS: EditorInfo = { editors: [], terminalEditor: null };
+
+// Fetch once per page load and share across every FileActions instance.
+let editorsCache: EditorInfo | null = null;
+let editorsPromise: Promise<EditorInfo> | null = null;
+
+function useEditors(): EditorInfo {
+  const [info, setInfo] = useState<EditorInfo>(editorsCache ?? EMPTY_EDITORS);
+  useEffect(() => {
+    if (editorsCache) {
+      setInfo(editorsCache);
+      return;
+    }
+    if (!editorsPromise) {
+      editorsPromise = fetch("/api/editors")
+        .then((r) => r.json())
+        .then((d: Partial<EditorInfo>) => {
+          editorsCache = { editors: d.editors ?? [], terminalEditor: d.terminalEditor ?? null };
+          return editorsCache;
+        })
+        .catch(() => {
+          editorsCache = EMPTY_EDITORS;
+          return editorsCache;
+        });
+    }
+    let alive = true;
+    editorsPromise.then((d) => {
+      if (alive) setInfo(d);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+  return info;
+}
 
 function FileActions({ filePath }: { filePath: string }) {
-  const [copied, setCopied] = useState(false);
+  const { editors, terminalEditor } = useEditors();
+  const [copied, setCopied] = useState<null | "path" | "cmd">(null);
+  const copy = (text: string, kind: "path" | "cmd") => {
+    navigator.clipboard.writeText(text).then(() => {
+      setCopied(kind);
+      setTimeout(() => setCopied(null), 1200);
+    });
+  };
   return (
     <div className="ml-auto flex items-center gap-1 shrink-0">
-      {EDITOR_SCHEMES.map((editor) => (
+      {editors.map((editor) => (
         <a
           key={editor.label}
-          href={editor.href(filePath)}
-          title={`Open in ${editor.label} (if installed)`}
+          href={editor.scheme.replace("{path}", filePath)}
+          title={`Open in ${editor.label}`}
           className="text-[10px] text-muted-foreground hover:text-foreground rounded px-1.5 py-0.5"
         >
           {editor.label}
         </a>
       ))}
+      {terminalEditor && (
+        <button
+          type="button"
+          title={`Copy command: ${terminalEditor} ${filePath}`}
+          onClick={() => copy(`${terminalEditor} ${filePath}`, "cmd")}
+          className="text-[10px] text-muted-foreground hover:text-foreground rounded px-1.5 py-0.5 font-mono"
+        >
+          {copied === "cmd" ? "copied" : `copy \`${terminalEditor}\``}
+        </button>
+      )}
       <button
         type="button"
         title="Copy path"
-        onClick={() => {
-          navigator.clipboard.writeText(filePath).then(() => {
-            setCopied(true);
-            setTimeout(() => setCopied(false), 1200);
-          });
-        }}
+        onClick={() => copy(filePath, "path")}
         className="text-[10px] text-muted-foreground hover:text-foreground rounded px-1.5 py-0.5 font-medium"
       >
-        {copied ? "copied" : "copy path"}
+        {copied === "path" ? "copied" : "copy path"}
       </button>
     </div>
   );

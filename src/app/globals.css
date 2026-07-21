@@ -71,12 +71,18 @@
   /* Context-meter startup-floor categories — validated categorical palette
      (dataviz skill), light steps (surface ~#fff). Each slice also carries a text
      label, so the sub-3:1 hues satisfy the relief rule. */
-  --ctx-system: #2a78d6;
+  --ctx-system: #4f6f9c;
   --ctx-memory: #008300;
   --ctx-skills: #e87ba4;
   --ctx-tools: #eda100;
   --ctx-agents: #1baf7a;
   --ctx-mcp: #4a3aa7;
+
+  /* Context-health thresholds — fill-fraction green <50% / amber 50–75% / red
+     >75% (mirrors the official context viewer). Light steps. */
+  --ctx-health-green: #558a42;
+  --ctx-health-amber: #b8860b;
+  --ctx-health-red: #d97757;
 }
 
 .dark {
@@ -135,12 +141,17 @@
 
   /* Context-meter startup-floor categories — validated categorical palette
      (dataviz skill), dark steps (surface ~#232221). All clear 3:1 on dark. */
-  --ctx-system: #3987e5;
+  --ctx-system: #7b9ecf;
   --ctx-memory: #008300;
   --ctx-skills: #d55181;
   --ctx-tools: #c98500;
   --ctx-agents: #199e70;
   --ctx-mcp: #9085e9;
+
+  /* Context-health thresholds (dark) — brightened to clear 3:1 on the dark surface. */
+  --ctx-health-green: #6fa85c;
+  --ctx-health-amber: #d6a52a;
+  --ctx-health-red: #e08a6b;
 }
 
 /* Warm "Claude"/Anthropic docs palette — opt-in via the palette toggle
@@ -333,6 +344,42 @@ button {
   display: inline-block;
 }
 
+/* Anthropic's real brand serif — the same face code.claude.com sets on its
+   headings. Referenced straight from Anthropic's CDN (the files that page
+   loads), not bundled: the font isn't redistributable, so we link it rather
+   than ship it. Only the weight the wordmark uses is actually fetched. */
+@font-face {
+  font-family: "Anthropic Serif Display";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("https://assets.claude.ai/Fonts/AnthropicSerif-Display-Regular-Static.otf") format("opentype");
+}
+@font-face {
+  font-family: "Anthropic Serif Display";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("https://assets.claude.ai/Fonts/AnthropicSerif-Display-Medium-Static.otf") format("opentype");
+}
+@font-face {
+  font-family: "Anthropic Serif Display";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("https://assets.claude.ai/Fonts/AnthropicSerif-Display-Semibold-Static.otf") format("opentype");
+}
+
+/* Claude palette swaps the pixel wordmark for Anthropic's brand serif; the mono
+   palette keeps Geist Pixel. Overrides the utility classes on the span
+   (font-family, size, tracking, weight) via a more specific selector. */
+[data-palette="claude"] .wordmark-text {
+  font-family: "Anthropic Serif Display", ui-serif, Georgia, serif;
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
 .json-key {
   color: #d6409f;
 }
@@ -366,6 +413,53 @@ button {
 @keyframes shimmer {
   0% { background-position: 200% 0; }
   100% { background-position: -200% 0; }
+}
+
+/* Live spend ticker (spend-ticker.tsx). Green flash on each increase, a pulsing live-session
+   dot, and a green +$… increment that floats left of the number as it rolls up. Colours ride
+   the themed context-health green. */
+@keyframes spend-up {
+  0% { color: var(--ctx-health-green); text-shadow: 0 0 8px color-mix(in oklab, var(--ctx-health-green) 55%, transparent); }
+  100% { color: var(--foreground); text-shadow: none; }
+}
+.spend-up {
+  animation: spend-up 0.8s ease-out;
+}
+
+@keyframes spend-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in oklab, var(--ctx-health-green) 55%, transparent); opacity: 1; }
+  50% { box-shadow: 0 0 0 3px color-mix(in oklab, var(--ctx-health-green) 0%, transparent); opacity: 0.6; }
+}
+.spend-livedot {
+  background: var(--ctx-health-green);
+  animation: spend-pulse 1.6s ease-in-out infinite;
+}
+
+/* Increment indicator to the LEFT of the number: a green +$… emerges beside the total, holds
+   while the digits roll up, then drifts left and fades as the new count settles. */
+@keyframes spend-delta-left {
+  0% { opacity: 0; transform: translateX(6px); }
+  15% { opacity: 1; transform: translateX(0); }
+  70% { opacity: 1; transform: translateX(0); }
+  100% { opacity: 0; transform: translateX(-4px); }
+}
+.spend-delta-left {
+  color: var(--ctx-health-green);
+  animation: spend-delta-left 2.2s ease forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spend-up, .spend-livedot, .spend-delta-left { animation: none; }
+  .spend-delta-left { opacity: 1; }
+}
+
+/* "N new" jump pill (scroll-jump.tsx). When unseen messages land below the fold
+   the neutral "Jump to bottom" tints to this live-green call-to-action; it rides
+   the same themed context-health green as the spend ticker's activity cues. */
+.jump-new {
+  color: var(--foreground);
+  background: color-mix(in oklab, var(--ctx-health-green) 16%, var(--background));
+  border-color: color-mix(in oklab, var(--ctx-health-green) 45%, transparent);
 }
 
 .shimmer-text {

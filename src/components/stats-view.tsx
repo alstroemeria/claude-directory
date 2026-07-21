@@ -1,8 +1,10 @@
 "use client";
 
-import { useMemo, useState, useRef } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { Liveline } from "liveline";
 import { EmptyDetail } from "@/components/file-browser";
 import { cn } from "@/lib/utils";
+import { useLivelineColor } from "@/lib/use-liveline-color";
 import type { DailyActivity, StatsData } from "@/lib/stats";
 
 const ACCENT = "var(--info)";
@@ -142,18 +144,40 @@ function Pill({
   );
 }
 
-/* ---------- Activity over time (area + crosshair) ---------- */
+/* ---------- Activity over time (Liveline area + hover-scrub) ---------- */
 
-const AW = 720;
-const AH = 180;
-const APAD = 6;
+// Synthetic seconds between days on Liveline's (wall-clock) time axis.
+const DAY_SPACING_SEC = 60;
 
 function ActivitySection({ daily }: { daily: DailyActivity[] }) {
   const [metric, setMetric] = useState<Metric>("messageCount");
   const [hover, setHover] = useState<number | null>(null);
-  const svgRef = useRef<SVGSVGElement>(null);
+  const { color, theme } = useLivelineColor(ACCENT);
 
-  if (daily.length === 0) {
+  // Liveline anchors its right edge to real wall-clock time and scrolls old points off the left, so
+  // a resting historical series would slowly slide away — a light beat re-anchors the synthetic axis
+  // to `now` and holds the latest day pinned at the right edge.
+  const [beat, setBeat] = useState(0);
+  useEffect(() => {
+    const h = setInterval(() => setBeat((n) => n + 1), 200);
+    return () => clearInterval(h);
+  }, []);
+
+  const n = daily.length;
+  const values = useMemo(() => daily.map((d) => d[metric]), [daily, metric]);
+  const max = Math.max(...values, 1);
+
+  const data = useMemo(() => {
+    const anchor = Date.now() / 1000;
+    return daily.map((d, k) => ({
+      time: anchor - (n - 1 - k) * DAY_SPACING_SEC,
+      value: d[metric],
+    }));
+    // `beat` re-anchors the axis to `now`; `daily`/`metric` change the series itself.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [daily, metric, n, beat]);
+
+  if (n === 0) {
     return (
       <Section title="Activity over time">
         <div className="text-xs text-muted-foreground italic">(no daily activity)</div>
@@ -161,34 +185,10 @@ function ActivitySection({ daily }: { daily: DailyActivity[] }) {
     );
   }
 
-  const values = daily.map((d) => d[metric]);
-  const max = Math.max(...values, 1);
-  const n = daily.length;
-  const xpx = (i: number) => (n === 1 ? AW / 2 : (i / (n - 1)) * (AW - 2 * APAD) + APAD);
-  const ypx = (v: number) => AH - APAD - (v / max) * (AH - 2 * APAD);
-
-  let area = `M${xpx(0)} ${AH - APAD}`;
-  let line = "";
-  daily.forEach((d, i) => {
-    const x = xpx(i).toFixed(1);
-    const y = ypx(d[metric]).toFixed(1);
-    area += ` L${x} ${y}`;
-    line += `${i === 0 ? "M" : "L"}${x} ${y}`;
-  });
-  area += ` L${xpx(n - 1)} ${AH - APAD} Z`;
-
-  const grid = [0.25, 0.5, 0.75, 1];
-
-  const onMove = (e: React.PointerEvent<SVGSVGElement>) => {
-    const svg = svgRef.current;
-    if (!svg) return;
-    const rect = svg.getBoundingClientRect();
-    const frac = (e.clientX - rect.left) / rect.width;
-    const i = Math.round(frac * (n - 1));
-    setHover(Math.max(0, Math.min(n - 1, i)));
-  };
-
-  const hv = hover !== null ? daily[hover] : null;
+  const metricLabel = METRICS.find((m) => m.key === metric)!.label;
+  // hover-scrub position as a fraction of the plot width — Liveline's tiny edge padding is within a
+  // few px, matching the earlier SVG's approximation.
+  const hoverPct = hover !== null && n > 1 ? (hover / (n - 1)) * 100 : 50;
 
   return (
     <Section
@@ -200,58 +200,51 @@ function ActivitySection({ daily }: { daily: DailyActivity[] }) {
       ))}
     >
       <div className="relative">
-        <svg
-          ref={svgRef}
-          viewBox={`0 0 ${AW} ${AH}`}
-          preserveAspectRatio="none"
-          className="block h-[180px] w-full touch-none"
-          onPointerMove={onMove}
+        <div className="h-[180px] w-full">
+          <Liveline
+            data={data}
+            value={values[n - 1] ?? 0}
+            window={(n + 0.5) * DAY_SPACING_SEC}
+            color={color}
+            theme={theme}
+            momentum="flat"
+            badge={false}
+            grid
+            fill
+            lineWidth={2}
+            emptyText=" "
+            formatValue={comma}
+            padding={{ top: 10, right: 8, bottom: 6, left: 6 }}
+            className="block h-full w-full"
+          />
+        </div>
+        {/* transparent hit layer drives the hover-scrub, mirroring the old SVG onMove */}
+        <div
+          className="absolute inset-0 z-10 touch-none"
+          onPointerMove={(e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            const frac = (e.clientX - r.left) / r.width;
+            setHover(Math.max(0, Math.min(n - 1, Math.round(frac * (n - 1)))));
+          }}
           onPointerLeave={() => setHover(null)}
-        >
-          <defs>
-            <linearGradient id="stats-area" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0" stopColor={ACCENT} stopOpacity="0.28" />
-              <stop offset="1" stopColor={ACCENT} stopOpacity="0.02" />
-            </linearGradient>
-          </defs>
-          {grid.map((g) => (
-            <line
-              key={g}
-              x1={0}
-              y1={AH - APAD - g * (AH - 2 * APAD)}
-              x2={AW}
-              y2={AH - APAD - g * (AH - 2 * APAD)}
-              stroke="currentColor"
-              className="text-foreground/[0.06]"
+        />
+        {hover !== null && (
+          <>
+            <div
+              className="pointer-events-none absolute inset-y-0 z-20 w-px bg-foreground/25"
+              style={{ left: `${hoverPct}%` }}
             />
-          ))}
-          <path d={area} fill="url(#stats-area)" />
-          <path d={line} fill="none" stroke={ACCENT} strokeWidth="1.6" vectorEffect="non-scaling-stroke" />
-          {hover !== null && (
-            <>
-              <line
-                x1={xpx(hover)}
-                y1={0}
-                x2={xpx(hover)}
-                y2={AH}
-                stroke="currentColor"
-                className="text-foreground/30"
-                vectorEffect="non-scaling-stroke"
-              />
-              <circle cx={xpx(hover)} cy={ypx(daily[hover][metric])} r="3.5" fill={ACCENT} stroke="var(--background)" strokeWidth="1.5" />
-            </>
-          )}
-        </svg>
-        {hv && (
-          <div
-            className="pointer-events-none absolute top-0 z-10 -translate-x-1/2 rounded border border-border bg-background/95 px-2 py-1 text-[11px] shadow-sm backdrop-blur"
-            style={{ left: `${(xpx(hover!) / AW) * 100}%` }}
-          >
-            <div className="font-mono text-muted-foreground">{hv.date}</div>
-            <div className="font-semibold tabular-nums">
-              {comma(hv[metric])} <span className="font-normal text-muted-foreground">{METRICS.find((m) => m.key === metric)!.label}</span>
+            <div
+              className="pointer-events-none absolute top-0 z-20 -translate-x-1/2 rounded border border-border bg-background/95 px-2 py-1 text-[11px] shadow-sm backdrop-blur"
+              style={{ left: `${hoverPct}%` }}
+            >
+              <div className="font-mono text-muted-foreground">{daily[hover].date}</div>
+              <div className="font-semibold tabular-nums">
+                {comma(daily[hover][metric])}{" "}
+                <span className="font-normal text-muted-foreground">{metricLabel}</span>
+              </div>
             </div>
-          </div>
+          </>
         )}
       </div>
       <div className="mt-1 flex justify-between font-mono text-[10px] text-muted-foreground/60 tabular-nums">

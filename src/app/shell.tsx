@@ -4,7 +4,7 @@ import path from "path";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useAtom, useAtomValue } from "jotai";
 import type { PanelImperativeHandle } from "react-resizable-panels";
-import { Menu, PanelLeftClose, PanelLeftOpen, Search, X } from "lucide-react";
+import { Menu, PanelLeftClose, Search, X } from "lucide-react";
 import {
   activeProjectAtom,
   explainModeAtom,
@@ -41,6 +41,7 @@ import { CommandsView } from "@/components/commands-view";
 import { JobsView } from "@/components/jobs-view";
 import { StatsView } from "@/components/stats-view";
 import { SearchView } from "@/components/search-view";
+import { SpendTicker } from "@/components/spend-ticker";
 import { buildCatalogIndex, parseGhostPath } from "@/lib/catalog-tree";
 import { findCatalogNode } from "@/lib/claude-catalog";
 import type { TreeEntry } from "@/lib/tree";
@@ -74,7 +75,7 @@ function Wordmark() {
     <span className="flex min-w-0 items-center gap-1.5">
       <ClaudeSpark className="logo-mark-claude size-3.5 shrink-0 text-brand" />
       <FlowerMark className="logo-mark-generic size-3.5 shrink-0 text-foreground" />
-      <span className="truncate font-pixel text-[13px] font-medium tracking-[0.02em] text-foreground">
+      <span className="wordmark-text truncate font-pixel text-[13px] font-medium tracking-[0.02em] text-foreground">
         Claude Directory
       </span>
     </span>
@@ -252,22 +253,13 @@ export function Shell(props: ShellProps) {
     else if (!navCollapsed && panel.isCollapsed()) panel.expand();
   }, [navCollapsed]);
 
-  const adjustedRootEntries = useMemo(() => {
-    const search: TreeEntry = {
-      name: "search",
-      path: path.join(rootPath, "search"),
-      isDir: false,
-      isSymlink: false,
-      size: 0,
-      mtime: 0,
-    };
-    return [
-      search,
-      ...rootEntries.map((e) =>
+  const adjustedRootEntries = useMemo(
+    () =>
+      rootEntries.map((e) =>
         e.name === "projects" ? { ...e, count: sessions.projects.length } : e,
       ),
-    ];
-  }, [rootEntries, rootPath, sessions.projects.length]);
+    [rootEntries, sessions.projects.length],
+  );
 
   const handleScopeChange = (s: Scope) => {
     if (s === scope) return;
@@ -327,7 +319,8 @@ export function Shell(props: ShellProps) {
                 <Menu className="size-4" />
               </button>
               <Wordmark />
-              <div className="ml-auto flex items-center gap-0.5">
+              <div className="ml-auto flex items-center gap-1">
+                <SpendTicker inline />
                 <button
                   type="button"
                   onClick={() => setPaletteOpen(true)}
@@ -403,7 +396,8 @@ export function Shell(props: ShellProps) {
               title="Expand sidebar"
               className="flex h-10 w-full items-center justify-center text-muted-foreground transition-colors hover:text-foreground"
             >
-              <PanelLeftOpen className="size-4" />
+              <ClaudeSpark className="logo-mark-claude size-4 shrink-0 text-brand" />
+              <FlowerMark className="logo-mark-generic size-4 shrink-0 text-foreground" />
             </button>
           ) : (
             <>
@@ -434,6 +428,27 @@ export function Shell(props: ShellProps) {
               <div className="flex-1 min-h-0">
                 <FileTree {...treeProps} onSelect={(p, isDir) => setSelected({ path: p, isDir })} />
               </div>
+              <Separator />
+              <footer className="flex shrink-0 items-center justify-between px-3 py-2 text-[11px] text-muted-foreground">
+                <a
+                  href="https://github.com/alstroemeria"
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  title="@alstroemeria on GitHub"
+                  className="inline-flex items-center gap-1 transition-colors hover:text-foreground"
+                >
+                  <svg
+                    viewBox="0 0 16 16"
+                    aria-hidden
+                    className="size-3 shrink-0"
+                    fill="currentColor"
+                  >
+                    <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z" />
+                  </svg>
+                  @alstroemeria
+                </a>
+                <span className="font-mono tabular-nums text-muted-foreground/60">v0.1</span>
+              </footer>
             </>
           )}
         </ResizablePanel>
@@ -448,6 +463,7 @@ export function Shell(props: ShellProps) {
         rootPath={rootPath}
         onSelect={(p, isDir) => setSelected({ path: p, isDir })}
       />
+      <SpendTicker />
     </div>
   );
 }

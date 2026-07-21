@@ -55,7 +55,7 @@ export type ContextUsage = {
   startup: StartupBreakdown | null; // null when the session has no turns
 };
 
-type Usage = {
+export type Usage = {
   input_tokens?: number;
   cache_creation_input_tokens?: number;
   cache_read_input_tokens?: number;
@@ -118,19 +118,19 @@ function collectParts(message: unknown, textParts: string[], tools: string[]): v
   }
 }
 
-type AsstRecord = { message?: { id?: string; usage?: Usage; model?: string }; requestId?: string };
+export type AsstRecord = { message?: { id?: string; usage?: Usage; model?: string }; requestId?: string };
 
 // One API response is emitted as several JSONL lines sharing message.id — collapse them.
 // The fallback chain (message.id → requestId → per-line unique) keeps records without an id
 // from being merged together.
-function dedupeKey(rec: AsstRecord, seq: number): string {
+export function dedupeKey(rec: AsstRecord, seq: number): string {
   const id = rec.message?.id;
   if (typeof id === "string" && id) return `id:${id}`;
   if (typeof rec.requestId === "string" && rec.requestId) return `req:${rec.requestId}`;
   return `seq:${seq}`;
 }
 
-function usageTokens(u: Usage) {
+export function usageTokens(u: Usage) {
   const inp = u.input_tokens ?? 0;
   const cr = u.cache_read_input_tokens ?? 0;
   const out = u.output_tokens ?? 0;

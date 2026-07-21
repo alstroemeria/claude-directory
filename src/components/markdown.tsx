@@ -8,19 +8,19 @@ import { cn } from "@/lib/utils";
 
 const components: Components = {
   h1: ({ className, ...p }) => (
-    <h1 className={cn("text-2xl font-semibold mt-6 mb-3 first:mt-0", className)} {...p} />
+    <h1 className={cn("text-[20px] font-semibold leading-snug mt-6 mb-3 first:mt-0", className)} {...p} />
   ),
   h2: ({ className, ...p }) => (
-    <h2 className={cn("text-xl font-semibold mt-5 mb-2 first:mt-0", className)} {...p} />
+    <h2 className={cn("text-[17px] font-semibold leading-snug mt-5 mb-2 first:mt-0", className)} {...p} />
   ),
   h3: ({ className, ...p }) => (
-    <h3 className={cn("text-lg font-semibold mt-4 mb-2 first:mt-0", className)} {...p} />
+    <h3 className={cn("text-[15px] font-semibold mt-[18px] mb-1.5 first:mt-0", className)} {...p} />
   ),
   h4: ({ className, ...p }) => (
-    <h4 className={cn("text-base font-semibold mt-4 mb-1.5 first:mt-0", className)} {...p} />
+    <h4 className={cn("text-[13.5px] font-semibold mt-3.5 mb-1 first:mt-0", className)} {...p} />
   ),
   h5: ({ className, ...p }) => (
-    <h5 className={cn("text-sm font-semibold mt-3 mb-1 first:mt-0", className)} {...p} />
+    <h5 className={cn("text-[13px] font-semibold mt-3 mb-1 first:mt-0", className)} {...p} />
   ),
   h6: ({ className, ...p }) => (
     <h6 className={cn("text-xs font-semibold uppercase tracking-wide mt-3 mb-1 first:mt-0 text-muted-foreground", className)} {...p} />

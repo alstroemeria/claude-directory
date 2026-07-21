@@ -2,8 +2,18 @@
 
 import path from "path";
 import { useEffect, useState, useMemo, type ReactNode } from "react";
-import { BookOpen, ChevronDown, ChevronRight, FolderGit2 } from "lucide-react";
+import { BookOpen, ChevronDown, ChevronRight, FolderGit2, Settings } from "lucide-react";
 import { Separator } from "@/components/ui/separator";
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { CatalogIcon, CatalogBadgeDot } from "@/components/ui/catalog-icon";
 import { cn } from "@/lib/utils";
 import { BADGE_STYLES, badgeKeyFor, type CatalogNode, type CatalogScope } from "@/lib/claude-catalog";
@@ -39,7 +49,6 @@ export const HIGHLIGHTED_ROOT = new Set([
   "settings.json",
   "history.jsonl",
   "stats-cache.json",
-  "search",
 ]);
 
 export type TreeMode = "highlights" | "raw";
@@ -200,16 +209,10 @@ function ScopeTab({
       onClick={onClick}
       className={cn(
         "flex-1 rounded px-2 py-1 text-[11px] font-medium transition-colors",
-        active ? "font-semibold" : "text-muted-foreground hover:text-foreground",
-      )}
-      style={
         active
-          ? {
-              background: "color-mix(in srgb, var(--cat-accent) 14%, transparent)",
-              color: "var(--cat-accent)",
-            }
-          : undefined
-      }
+          ? "bg-muted text-foreground font-semibold"
+          : "text-muted-foreground hover:text-foreground",
+      )}
     >
       {children}
     </button>
@@ -270,6 +273,110 @@ function ProjectPicker({
         </>
       )}
     </div>
+  );
+}
+
+/**
+ * Settings menu for the tree's secondary view controls — the highlights/raw
+ * filter and Explain mode — folded behind a single gear so the toolbar stays
+ * one row. onSelect is prevented on the toggles so the menu stays open while
+ * you flip several at once. The gear tints when Explain is on, preserving the
+ * at-a-glance "this is active" signal the standalone book button used to give.
+ */
+type ViewSettingsProps = {
+  scope: CatalogScope;
+  mode: TreeMode;
+  onModeChange: (m: TreeMode) => void;
+  explain: boolean;
+  onExplainChange: (v: boolean) => void;
+};
+
+function ViewSettingsContent({
+  scope,
+  mode,
+  onModeChange,
+  explain,
+  onExplainChange,
+  align = "end",
+}: ViewSettingsProps & { align?: "start" | "end" }) {
+  return (
+    <DropdownMenuContent align={align} className="w-52">
+      {scope === "global" && (
+        <>
+          <DropdownMenuLabel>View</DropdownMenuLabel>
+          <DropdownMenuRadioGroup
+            value={mode}
+            onValueChange={(v) => onModeChange(v as TreeMode)}
+          >
+            <DropdownMenuRadioItem value="highlights" onSelect={(e) => e.preventDefault()}>
+              Highlights
+            </DropdownMenuRadioItem>
+            <DropdownMenuRadioItem value="raw" onSelect={(e) => e.preventDefault()}>
+              Raw
+            </DropdownMenuRadioItem>
+          </DropdownMenuRadioGroup>
+          <DropdownMenuSeparator />
+        </>
+      )}
+      <DropdownMenuCheckboxItem
+        checked={explain}
+        onCheckedChange={onExplainChange}
+        onSelect={(e) => e.preventDefault()}
+      >
+        <BookOpen className="size-3.5" />
+        Explain mode
+      </DropdownMenuCheckboxItem>
+      <p className="px-2 pt-0.5 pb-1 text-[11px] leading-snug text-muted-foreground">
+        Annotate files and show what could live here.
+      </p>
+    </DropdownMenuContent>
+  );
+}
+
+function ViewSettingsMenu(props: ViewSettingsProps) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          title="View settings"
+          aria-label="View settings"
+          className={cn(
+            "flex size-6 shrink-0 items-center justify-center rounded transition-colors",
+            "text-muted-foreground hover:bg-muted hover:text-foreground",
+            "data-[state=open]:bg-muted data-[state=open]:text-foreground",
+          )}
+        >
+          <Settings className="size-3.5" />
+        </button>
+      </DropdownMenuTrigger>
+      <ViewSettingsContent {...props} />
+    </DropdownMenu>
+  );
+}
+
+/**
+ * The "+N hidden" hint shown beside `~/.claude/`. Clicking it opens the same
+ * view-settings menu so people can flip to Raw and see everything.
+ */
+function HiddenCountMenu({ count, ...props }: ViewSettingsProps & { count: number }) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          title={`${count} more hidden — open view settings`}
+          className={cn(
+            "shrink-0 rounded px-1 text-[11px] tabular-nums transition-colors",
+            "text-muted-foreground hover:text-foreground hover:underline",
+            "data-[state=open]:text-foreground",
+          )}
+        >
+          +{count} hidden
+        </button>
+      </DropdownMenuTrigger>
+      <ViewSettingsContent align="start" {...props} />
+    </DropdownMenu>
   );
 }
 
@@ -386,7 +493,7 @@ export function FileTree({
 
   return (
     <div className="flex h-full flex-col min-h-0">
-      <div className="flex items-center gap-1 px-2 pt-1.5 pb-1 shrink-0">
+      <div className="flex items-center gap-1 px-2 py-1.5 shrink-0">
         <div className="flex flex-1 gap-0.5">
           <ScopeTab active={scope === "global"} onClick={() => onScopeChange("global")}>
             Global
@@ -395,72 +502,55 @@ export function FileTree({
             Project
           </ScopeTab>
         </div>
-        <button
-          type="button"
-          onClick={() => onExplainChange(!explain)}
-          title="Explain mode — annotate files and show what could live here"
-          aria-pressed={explain}
-          className={cn(
-            "flex size-6 shrink-0 items-center justify-center rounded transition-colors",
-            !explain && "text-muted-foreground hover:bg-muted hover:text-foreground",
-          )}
-          style={
-            explain
-              ? {
-                  background: "color-mix(in srgb, var(--cat-accent) 14%, transparent)",
-                  color: "var(--cat-accent)",
-                }
-              : undefined
-          }
-        >
-          <BookOpen className="size-3.5" />
-        </button>
+        <ViewSettingsMenu
+          scope={scope}
+          mode={mode}
+          onModeChange={onModeChange}
+          explain={explain}
+          onExplainChange={onExplainChange}
+        />
       </div>
 
-      <div className="flex items-center gap-1 px-3 pb-1.5 shrink-0 text-[11px]">
-        {scope === "global" ? (
-          <>
-            {(["highlights", "raw"] as const).map((m) => (
-              <button
-                key={m}
-                type="button"
-                onClick={() => onModeChange(m)}
-                className={cn(
-                  "px-1.5 py-0.5 rounded transition-colors",
-                  mode === m
-                    ? "bg-muted text-foreground"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                {m}
-              </button>
-            ))}
-            {mode === "highlights" && hiddenCount > 0 && (
-              <span className="ml-auto text-muted-foreground tabular-nums">+{hiddenCount} hidden</span>
-            )}
-          </>
-        ) : (
+      {scope === "project" && (
+        <div className="flex items-center gap-1 px-3 pb-1.5 shrink-0">
           <ProjectPicker projects={projects} activeName={activeName} onChange={onActiveProjectChange} />
-        )}
-      </div>
+        </div>
+      )}
 
       <Separator />
 
       <div className="flex-1 min-h-0 overflow-y-auto py-1">
         {scope === "global" ? (
           <>
-            <button
-              type="button"
-              onClick={() => onSelect(rootPath, true)}
+            <div
               className={cn(
-                "w-full flex items-center gap-1 px-3 py-2 md:py-1 text-left text-xs transition-colors",
-                selected === rootPath
-                  ? "bg-muted text-foreground"
-                  : "text-muted-foreground hover:text-foreground",
+                "w-full flex items-center gap-1.5 px-3 py-2 md:py-1 text-xs",
+                selected === rootPath && "bg-muted",
               )}
             >
-              <span className="font-mono font-semibold truncate">~/.claude/</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => onSelect(rootPath, true)}
+                className={cn(
+                  "flex min-w-0 items-center gap-1 text-left transition-colors",
+                  selected === rootPath
+                    ? "text-foreground"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <span className="font-mono font-semibold truncate">~/.claude/</span>
+              </button>
+              {mode === "highlights" && hiddenCount > 0 && (
+                <HiddenCountMenu
+                  count={hiddenCount}
+                  scope={scope}
+                  mode={mode}
+                  onModeChange={onModeChange}
+                  explain={explain}
+                  onExplainChange={onExplainChange}
+                />
+              )}
+            </div>
             {globalItems.map((e) => (
               <TreeNode
                 key={e.path}

@@ -40,6 +40,26 @@ export const activeProjectAtom = atomWithStorage<string>("claude-directory-proje
   getOnInit: true,
 });
 
+/**
+ * The session currently in focus in the sessions view ({ project, id }), or null
+ * when nothing is selected / the user has navigated away. SessionsView is the sole
+ * writer; the spend ticker reads it to price the selected session in "session" scope.
+ */
+export type SelectedSession = { project: string; id: string } | null;
+export const selectedSessionAtom = atom<SelectedSession>(null);
+
+/**
+ * Which figure the top-right spend ticker shows: the selected session's total
+ * ("session", the default) or today's spend across every session ("all"). Persisted.
+ */
+export type SpendScope = "session" | "all";
+export const spendScopeAtom = atomWithStorage<SpendScope>(
+  "claude-directory-spend-scope",
+  "session",
+  undefined,
+  { getOnInit: true },
+);
+
 export type Palette = "mono" | "claude";
 
 /**

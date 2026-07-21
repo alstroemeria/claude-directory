@@ -217,7 +217,7 @@ function pidAlive(pid: number): boolean {
 }
 
 /** ~/.claude/sessions/<pid>.json — registry of running Claude Code processes. */
-async function readLiveSessions(): Promise<Map<string, LiveInfo>> {
+export async function readLiveSessions(): Promise<Map<string, LiveInfo>> {
   const map = new Map<string, LiveInfo>();
   const dir = path.join(claudeDir, "sessions");
   let files: string[] = [];

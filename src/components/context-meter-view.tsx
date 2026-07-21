@@ -1,11 +1,16 @@
 "use client";
 
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { ChevronRight, Pause, Play, RotateCcw, Shrink } from "lucide-react";
 import { EmptyDetail } from "@/components/file-browser";
 import { Panel, PanelBody, PanelHeader, PanelTitle } from "@/components/ui/panel";
+import { ScrollJump } from "@/components/ui/scroll-jump";
+import { ClaudeSpark } from "@/components/ui/claude-spark";
 import { Spinner } from "@/components/ui/spinner";
 import { TogglePill } from "@/components/ui/toggle-pill";
+import { Liveline } from "liveline";
 import { cn } from "@/lib/utils";
+import { useLivelineColor } from "@/lib/use-liveline-color";
 import type { ContextTurn, CompactionEvent, StartupBreakdown } from "@/lib/context-meter";
 import {
   PRICES,
@@ -19,14 +24,12 @@ import {
 } from "@/lib/context-pricing";
 
 const ACCENT = "var(--foreground)"; // cost identity — theme ink, no accent hue
-// context-health thresholds mirror the official docs viewer; cost reads in theme ink
-// two sites need a translucent tint of this ink; var() can't take hex-alpha, so color-mix:
-const ACCENT_BORDER = "color-mix(in oklab, var(--foreground) 27%, transparent)";
-const ACCENT_TINT = "color-mix(in oklab, var(--foreground) 7%, transparent)";
+// the current turn's feed card needs a translucent tint of this ink; var() can't
+// take hex-alpha, so color-mix:
 const ACCENT_TINT_SOFT = "color-mix(in oklab, var(--foreground) 5%, transparent)";
-const CTX_GREEN = "#558A42";
-const CTX_AMBER = "#B8860B";
-const CTX_RED = "#D97757";
+const CTX_GREEN = "var(--ctx-health-green)";
+const CTX_AMBER = "var(--ctx-health-amber)";
+const CTX_RED = "var(--ctx-health-red)";
 // fill-fraction → health colour: green <50%, amber 50–75%, red >75%
 const ctxColor = (frac: number) =>
   frac > 0.75 ? CTX_RED : frac >= 0.5 ? CTX_AMBER : CTX_GREEN;
@@ -65,33 +68,81 @@ const fk = (n: number) =>
 const usd = (n: number) =>
   "$" + (n >= 10 ? n.toFixed(2) : n >= 1 ? n.toFixed(3) : n.toFixed(4));
 
-export function ContextMeterView({ project, id }: { project: string; id: string }) {
+export function ContextMeterView({
+  project,
+  id,
+  live = false,
+  onOpenTranscript,
+}: {
+  project: string;
+  id: string;
+  /** When the session has a running process, poll so the cost/context climbs live. */
+  live?: boolean;
+  /** Jump back to the transcript pane (the per-turn cards link to it). */
+  onOpenTranscript?: () => void;
+}) {
   const [state, setState] = useState<FetchState>({ status: "idle" });
 
   useEffect(() => {
     let cancelled = false;
-    setState({ status: "loading" });
-    fetch(`/api/context?project=${encodeURIComponent(project)}&id=${encodeURIComponent(id)}`)
-      .then(async (r) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let sig = "";
+
+    // `silent` refetches skip the loading flash and only setState when the tail actually moved.
+    const load = async (silent: boolean) => {
+      if (!silent) setState({ status: "loading" });
+      try {
+        const r = await fetch(
+          `/api/context?project=${encodeURIComponent(project)}&id=${encodeURIComponent(id)}`,
+          { cache: "no-store" },
+        );
         const body = await r.json();
         if (cancelled) return;
-        if (!r.ok) setState({ status: "error", message: body?.error ?? r.statusText });
-        else
-          setState({
-            status: "ok",
-            turns: body.turns ?? [],
-            model: body.model ?? "",
-            compactions: body.compactions ?? [],
-            startup: body.startup ?? null,
-          });
-      })
-      .catch((e) => {
-        if (!cancelled) setState({ status: "error", message: String(e) });
-      });
+        if (!r.ok) {
+          if (!silent) setState({ status: "error", message: body?.error ?? r.statusText });
+          return;
+        }
+        const turns: ContextTurn[] = body.turns ?? [];
+        const compactions: CompactionEvent[] = body.compactions ?? [];
+        const t = turns[turns.length - 1];
+        const next = `${turns.length}:${t?.out ?? 0}:${t?.ctx ?? 0}:${t?.subagentCost ?? 0}:${compactions.length}`;
+        if (silent && next === sig) return; // no new turns — don't disturb the scrubber
+        sig = next;
+        setState({
+          status: "ok",
+          turns,
+          model: body.model ?? "",
+          compactions,
+          startup: body.startup ?? null,
+        });
+      } catch (e) {
+        if (!cancelled && !silent) setState({ status: "error", message: String(e) });
+      }
+    };
+
+    const schedule = () => {
+      if (!cancelled && live && !document.hidden) {
+        timer = setTimeout(async () => {
+          await load(true);
+          schedule();
+        }, 4000);
+      }
+    };
+    load(false).finally(schedule);
+
+    const onVisible = () => {
+      if (!document.hidden) {
+        clearTimeout(timer);
+        void load(true).finally(schedule);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       cancelled = true;
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [project, id]);
+  }, [project, id, live]);
 
   if (state.status === "loading")
     return (
@@ -120,6 +171,7 @@ export function ContextMeterView({ project, id }: { project: string; id: string 
       model={state.model}
       compactions={state.compactions}
       startup={state.startup}
+      onOpenTranscript={onOpenTranscript}
     />
   );
 }
@@ -129,11 +181,13 @@ function Meter({
   model,
   compactions,
   startup,
+  onOpenTranscript,
 }: {
   turns: ContextTurn[];
   model: string;
   compactions: CompactionEvent[];
   startup: StartupBreakdown | null;
+  onOpenTranscript?: () => void;
 }) {
   const family = resolveModel(model); // session-level family, for the header label
   const windowMax = contextWindow(model); // real context window for this model
@@ -155,7 +209,7 @@ function Meter({
   // per-turn + cumulative cost series. Each turn is priced by its own model family (falling
   // back to the session family), so mid-session model switches don't mis-price. Sub-agent
   // spend is tracked as a separate additive series — real cost, but off the context window.
-  const { pc, sub, cumMain, cumNo, cumSub, cumTotal, pcMax, cnMax } = useMemo(() => {
+  const { pc, sub, cumMain, cumNo, cumSub, cumTotal, pcMax } = useMemo(() => {
     const pc = turns.map((t) => turnCost(t, t.model || model));
     const sub = turns.map((t) => t.subagentCost || 0);
     const cumMain: number[] = [];
@@ -182,8 +236,6 @@ function Meter({
       cumSub,
       cumTotal,
       pcMax: Math.max(...pc, 1e-9),
-      cnMax:
-        Math.max(cumTotal[cumTotal.length - 1] ?? 0, cumNo[cumNo.length - 1] ?? 0) * 1.06 || 1e-9,
     };
   }, [turns, model]);
 
@@ -193,9 +245,13 @@ function Meter({
   const [playing, setPlaying] = useState(false);
   const [showFloor, setShowFloor] = useState(false); // startup-floor composition, hidden until toggled
 
-  // clamp when switching to a shorter session
+  // When new turns stream in on a live session: if the scrubber was parked at the end, follow the
+  // newest turn so the cost keeps climbing in view; otherwise just clamp (session got shorter).
+  const prevLastRef = useRef(last);
   useEffect(() => {
-    setIdx((i) => Math.min(i, last));
+    const prevLast = prevLastRef.current;
+    prevLastRef.current = last;
+    setIdx((i) => (i >= prevLast ? last : Math.min(i, last)));
   }, [last]);
 
   useEffect(() => {
@@ -212,7 +268,7 @@ function Meter({
     return () => clearInterval(h);
   }, [playing, last]);
 
-  // ▶ acts as replay: from the end it rewinds to 0 and animates; mid-way it toggles pause.
+  // Play acts as replay: from the end it rewinds to 0 and animates; mid-way it toggles pause.
   const togglePlay = () => {
     if (playing) {
       setPlaying(false);
@@ -236,6 +292,18 @@ function Meter({
     ? STARTUP_CATS.map((c) => ({ ...c, tok: startup[c.key] })).filter((s) => s.tok > 0)
     : [];
   const convTok = Math.max(0, t.ctx - shownFloor); // live conversation tokens (exact)
+  // Per-turn subdivision of the conversation block: each turn's positive context
+  // growth up to the scrubbed turn, so the fill reads turn-by-turn rather than as
+  // one flat slab. flex-grow distributes the block proportionally; widths are
+  // relative (compactions can drop ctx, so only positive deltas count).
+  const convSegs = useMemo(() => {
+    const segs: { k: number; delta: number }[] = [];
+    for (let k = 1; k <= idx; k++) {
+      const d = turns[k].ctx - turns[k - 1].ctx;
+      if (d > 0) segs.push({ k, delta: d });
+    }
+    return segs;
+  }, [turns, idx]);
 
   // per-TTL write rows: collapse to the single active tier when the other is unused all session
   const splitWrites = sumCw5m > 0 && sumCw1h > 0;
@@ -265,12 +333,9 @@ function Meter({
       <header className="shrink-0 px-3 pt-3 pb-2 border-b border-border">
         <div className="flex items-end justify-between gap-4">
           <div>
-            <div className="text-sm font-medium">
-              Context &amp; cost over this session{" "}
-              <span
-                className="ml-1 rounded-full px-2 py-0.5 text-[10px]"
-                style={{ color: ACCENT, border: `1px solid ${ACCENT_BORDER}`, background: ACCENT_TINT }}
-              >
+            <div className="flex items-center gap-1.5 text-sm font-medium">
+              <span>Context &amp; cost over this session</span>
+              <span className="rounded-full border border-border bg-muted/40 px-2 py-0.5 text-[10px] text-muted-foreground">
                 {MODEL_LABEL[family]} · {turns.length} turns
               </span>
             </div>
@@ -280,8 +345,7 @@ function Meter({
             </div>
           </div>
           <div className="font-mono text-[11px] text-muted-foreground tabular-nums whitespace-nowrap">
-            {usd(cumTotal[idx])} ·{" "}
-            <span style={{ color: ctxColor(ctxFrac) }}>{fk(t.ctx)} ctx</span>
+            {usd(cumTotal[idx])} · <span>{fk(t.ctx)} ctx</span>
             {cumSub[idx] > 0 && (
               <span style={{ color: ACCENT }}> · +{usd(cumSub[idx])} subagents</span>
             )}
@@ -289,7 +353,19 @@ function Meter({
         </div>
         <div className="mt-3 flex items-center gap-3">
           <TogglePill active={playing} onClick={togglePlay} className="shrink-0">
-            {playing ? "⏸ Pause" : idx >= last ? "↻ Replay" : "▶ Play"}
+            {playing ? (
+              <>
+                <Pause className="size-3" /> Pause
+              </>
+            ) : idx >= last ? (
+              <>
+                <RotateCcw className="size-3" /> Replay
+              </>
+            ) : (
+              <>
+                <Play className="size-3" /> Play
+              </>
+            )}
           </TogglePill>
           <input
             type="range"
@@ -323,18 +399,24 @@ function Meter({
             </div>
 
             <Section title="Cumulative cost across turns">
-              <CostChart
-                cumWith={cumTotal}
-                cumNo={cumNo}
-                idx={idx}
-                cnMax={cnMax}
-                compactions={compactions}
-              />
-              <Legend />
+              <CostChart cum={cumTotal} idx={idx} playing={playing} />
             </Section>
 
-            <Section title={`Context window · 0 → ${windowMax.toLocaleString("en-US")}`} className="group">
-              <div className="relative h-8 overflow-hidden rounded-md border border-border bg-foreground/10 transition-[border-radius] duration-150 group-hover:rounded-none">
+            <Section title={`Context window · 0 → ${windowMax.toLocaleString("en-US")}`}>
+              <div
+                className="relative h-8 cursor-pointer overflow-hidden rounded-none border border-border bg-foreground/10"
+                onMouseMove={(e) => {
+                  // hover-scrub: cursor x → context level → the turn that reached it,
+                  // so hovering the bar scrolls the whole meter (fill, stats, scrubber)
+                  // to that turn. Anchored to this fixed-width container — not the
+                  // reflowing fill — so scrubbing can't cascade.
+                  const r = e.currentTarget.getBoundingClientRect();
+                  const target = ((e.clientX - r.left) / r.width) * windowMax;
+                  let k = 0;
+                  while (k < last && turns[k].ctx < target) k++;
+                  if (k !== idx) setIdx(k);
+                }}
+              >
                 {startup ? (
                   // segmented fill: fixed startup categories, then the growing conversation
                   <div className="absolute inset-y-0 left-0 flex transition-[width] duration-100" style={{ width: `${ctxPct}%` }}>
@@ -345,11 +427,30 @@ function Meter({
                         style={{ width: `${(s.tok * floorScale) / Math.max(1, t.ctx) * 100}%`, background: s.color }}
                       />
                     ))}
-                    <div
-                      title={`conversation · ${fk(convTok)} tok`}
-                      className="flex-1"
-                      style={{ background: CONVERSATION, boxShadow: "inset 1.5px 0 0 var(--card)" }}
-                    />
+                    {convSegs.length > 0 ? (
+                      // conversation, split per turn — alternating shade marks each turn's growth
+                      convSegs.map((s, i) => (
+                        <div
+                          key={s.k}
+                          title={`turn ${s.k + 1} · +${fk(s.delta)} tok`}
+                          style={{
+                            flexGrow: s.delta,
+                            flexBasis: 0,
+                            background:
+                              i % 2 === 0
+                                ? "color-mix(in oklab, var(--foreground) 80%, transparent)"
+                                : "color-mix(in oklab, var(--foreground) 62%, transparent)",
+                            boxShadow: i === 0 ? "inset 1.5px 0 0 var(--card)" : undefined,
+                          }}
+                        />
+                      ))
+                    ) : (
+                      <div
+                        title={`conversation · ${fk(convTok)} tok`}
+                        className="flex-1"
+                        style={{ background: CONVERSATION, boxShadow: "inset 1.5px 0 0 var(--card)" }}
+                      />
+                    )}
                   </div>
                 ) : (
                   <div
@@ -368,10 +469,7 @@ function Meter({
                     </b>
                   </div>
                 )}
-                <div
-                  className="absolute right-2 top-1/2 -translate-y-1/2 font-mono text-xs font-semibold"
-                  style={{ color: ctxColor(ctxFrac) }}
-                >
+                <div className="absolute right-2 top-1/2 -translate-y-1/2 font-mono text-xs font-semibold text-foreground">
                   {ctxPct.toFixed(1)}%
                 </div>
               </div>
@@ -391,12 +489,10 @@ function Meter({
                     className="flex w-full items-baseline justify-between text-[10px] text-muted-foreground transition-colors hover:text-foreground"
                   >
                     <span className="flex items-center gap-1 uppercase tracking-wide">
-                      <span
-                        className="inline-block transition-transform"
+                      <ChevronRight
+                        className="size-3 transition-transform"
                         style={{ transform: showFloor ? "rotate(90deg)" : "none" }}
-                      >
-                        ›
-                      </span>
+                      />
                       Startup floor · {fk(floorTot)} tok
                     </span>
                     <span className="text-muted-foreground/60">split estimated</span>
@@ -417,7 +513,7 @@ function Meter({
                           />
                         ))}
                       </div>
-                      <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[10.5px] text-muted-foreground">
+                      <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-muted-foreground">
                         {startupSegs.map((s) => (
                           <span key={s.key} className="inline-flex items-center gap-1">
                             <span className="inline-block size-2 rounded-sm" style={{ background: s.color }} />
@@ -454,8 +550,8 @@ function Meter({
                   className="mt-2 rounded-sm px-2 py-1 text-[11px] leading-snug"
                   style={{
                     color: CTX_AMBER,
-                    background: `${CTX_AMBER}14`,
-                    border: `1px solid ${CTX_AMBER}33`,
+                    background: "color-mix(in oklab, var(--ctx-health-amber) 8%, transparent)",
+                    border: "1px solid color-mix(in oklab, var(--ctx-health-amber) 20%, transparent)",
                   }}
                 >
                   cache expired after {idleGap.toFixed(1)}m idle — re-wrote {fk(t.cw)} tokens (~{usd(turnWriteCost)})
@@ -495,6 +591,7 @@ function Meter({
               pcMax={pcMax}
               idx={idx}
               compactions={compactions}
+              onOpenTranscript={onOpenTranscript}
             />
           </Panel>
         </div>
@@ -549,84 +646,64 @@ function Section({
   );
 }
 
-function Legend() {
+// Synthetic seconds between turns on Liveline's (wall-clock) time axis.
+const TURN_SPACING_SEC = 4;
+
+// The pricing chart, now a Liveline. Cumulative cache-aware spend is drawn as an animated line the
+// scrubber drives: `idx` reveals turns 0…idx and the value lerps as you scrub or replay. Liveline
+// anchors its right edge to real wall-clock time and scrolls old points off the left, so we re-anchor
+// the synthetic axis to `now` and hold the latest revealed turn at the right edge. Single-series by
+// design: the cache-vs-none comparison keeps its own dedicated section below.
+function CostChart({ cum, idx, playing }: { cum: number[]; idx: number; playing: boolean }) {
+  const { color, theme } = useLivelineColor("var(--foreground)");
+  const last = cum.length - 1;
+  // A resting chart would slowly slide off Liveline's wall-clock right edge, so a light beat
+  // re-anchors it. During replay the per-step `idx` change already re-anchors every frame — a second
+  // beat on a different cadence is exactly what made replay judder — so the beat pauses while playing.
+  // (The latest revealed turn must stay at ~now: anchoring it into the past to get a left→right
+  // playhead makes Liveline treat the data as stale and blank the chart, so it stays pinned right.)
+  const [beat, setBeat] = useState(0);
+  useEffect(() => {
+    if (playing) return;
+    const h = setInterval(() => setBeat((n) => n + 1), 200);
+    return () => clearInterval(h);
+  }, [playing]);
+  const data = useMemo(() => {
+    const anchor = Date.now() / 1000;
+    return cum
+      .slice(0, idx + 1)
+      .map((value, k) => ({ time: anchor - (idx - k) * TURN_SPACING_SEC, value }));
+    // `beat` re-anchors the axis to `now`; `cum`/`idx` change the series itself.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cum, idx, beat]);
+  // At rest the window hugs the revealed range so the line fills the width as you scrub. During
+  // replay it's frozen to the full span so the x-scale can't rescale on every 120ms step — the line
+  // fills in toward the pinned right edge smoothly instead of squishing each frame.
+  const windowSecs = ((playing ? last : idx) + 1.5) * TURN_SPACING_SEC;
   return (
-    <div className="mt-2 text-[11px] text-muted-foreground">
-      <span
-        className="mr-1.5 inline-block size-2 rounded-sm align-middle"
-        style={{ background: ACCENT }}
+    <div className="h-[168px] w-full">
+      <Liveline
+        data={data}
+        value={cum[idx] ?? 0}
+        window={windowSecs}
+        color={color}
+        theme={theme}
+        momentum="flat"
+        badge={false}
+        grid
+        fill
+        pulse
+        lineWidth={3}
+        emptyText=" "
+        lerpSpeed={0.16}
+        formatValue={usd}
+        formatTime={(t) =>
+          `#${Math.round((t - Date.now() / 1000) / TURN_SPACING_SEC) + idx + 1}`
+        }
+        padding={{ top: 8, right: 10, bottom: 6, left: 6 }}
+        className="block h-full w-full"
       />
-      cumulative spend (cached) — the no-cache figure is the upper line &amp; in the summary
     </div>
-  );
-}
-
-const CW = 520;
-const CH = 168;
-const CP = 4;
-
-function CostChart({
-  cumWith,
-  cumNo,
-  idx,
-  cnMax,
-  compactions,
-}: {
-  cumWith: number[];
-  cumNo: number[];
-  idx: number;
-  cnMax: number;
-  compactions: CompactionEvent[];
-}) {
-  const n = cumWith.length;
-  const ypx = (v: number) => CH - CP - (v / cnMax) * (CH - 2 * CP);
-  const xpx = (k: number) => (k / Math.max(1, n - 1)) * CW;
-
-  const grid = [0.25, 0.5, 0.75];
-
-  let area = `M0 ${ypx(0)}`;
-  for (let k = 0; k <= idx; k++) area += ` L${xpx(k).toFixed(1)} ${ypx(cumWith[k]).toFixed(1)}`;
-  const xc = xpx(idx).toFixed(1);
-  area += ` L${xc} ${ypx(0)} Z`;
-
-  // faint full no-cache reference line
-  let noLine = `M0 ${ypx(cumNo[0])}`;
-  for (let k = 1; k < n; k++) noLine += ` L${xpx(k).toFixed(1)} ${ypx(cumNo[k]).toFixed(1)}`;
-
-  return (
-    <svg viewBox={`0 0 ${CW} ${CH}`} preserveAspectRatio="none" className="block h-[168px] w-full">
-      {grid.map((g) => (
-        <line
-          key={g}
-          x1={0}
-          y1={CH - CP - g * (CH - 2 * CP)}
-          x2={CW}
-          y2={CH - CP - g * (CH - 2 * CP)}
-          stroke="currentColor"
-          className="text-foreground/[0.06]"
-        />
-      ))}
-      {/* compaction boundaries — subtle dashed verticals at each afterTurn position */}
-      {compactions.map((c, j) => {
-        const x = xpx(c.afterTurn);
-        return (
-          <line
-            key={`c${j}`}
-            x1={x}
-            y1={CP}
-            x2={x}
-            y2={CH - CP}
-            stroke="currentColor"
-            className="text-foreground/25"
-            strokeWidth="1"
-            strokeDasharray="2 3"
-          />
-        );
-      })}
-      <path d={noLine} fill="none" stroke="currentColor" className="text-muted-foreground/50" strokeWidth="1.2" strokeDasharray="3 3" />
-      <path d={area} fill={ACCENT} fillOpacity="0.15" stroke={ACCENT} strokeWidth="1.8" />
-      <circle cx={xc} cy={ypx(cumWith[idx])} r="3.5" fill="var(--foreground)" />
-    </svg>
   );
 }
 
@@ -666,6 +743,7 @@ function Feed({
   pcMax,
   idx,
   compactions,
+  onOpenTranscript,
 }: {
   turns: ContextTurn[];
   pc: number[];
@@ -674,11 +752,14 @@ function Feed({
   pcMax: number;
   idx: number;
   compactions: CompactionEvent[];
+  onOpenTranscript?: () => void;
 }) {
   const feedRef = useRef<HTMLDivElement>(null);
   const itemRefs = useRef<(HTMLDivElement | null)[]>([]);
-  // these threads get long — reveal a jump-to-bottom pill once scrolled up from the latest turn
-  const [showJump, setShowJump] = useState(false);
+  // The feed opens pinned to the last turn: land there instantly on first paint,
+  // then animate only when the user actually scrubs — so it doesn't self-scroll on
+  // open.
+  const firstScroll = useRef(true);
 
   // compaction callouts render between turn afterTurn and the next turn
   const compByTurn = new Map<number, CompactionEvent[]>();
@@ -688,32 +769,20 @@ function Feed({
     compByTurn.set(c.afterTurn, arr);
   }
 
-  // toggle the pill on distance from the bottom (also fires during smooth scrolls)
-  const syncJump = () => {
-    const feed = feedRef.current;
-    if (!feed) return;
-    const distance = feed.scrollHeight - feed.scrollTop - feed.clientHeight;
-    setShowJump(distance > 120);
-  };
-  // re-evaluate when the thread length changes (session switch / clamp)
-  useEffect(syncJump, [turns.length]);
-
-  const jumpToBottom = () =>
-    feedRef.current?.scrollTo({ top: feedRef.current.scrollHeight, behavior: "smooth" });
-
   useEffect(() => {
     const feed = feedRef.current;
     const item = itemRefs.current[idx];
     if (!feed || !item) return;
     feed.scrollTo({
       top: Math.max(0, item.offsetTop - feed.clientHeight * 0.5),
-      behavior: "smooth",
+      behavior: firstScroll.current ? "auto" : "smooth",
     });
+    firstScroll.current = false;
   }, [idx]);
 
   return (
     <>
-    <PanelBody ref={feedRef} onScroll={syncJump} className="relative min-h-[280px]">
+    <PanelBody ref={feedRef} className="relative min-h-[280px]">
       {turns.map((t, i) => {
         const phase = i < idx ? "past" : i > idx ? "future" : "cur";
         const callouts = compByTurn.get(i) ?? [];
@@ -734,14 +803,25 @@ function Feed({
             }
           >
             {t.user && (
-              <div className="mb-1.5 break-words rounded-sm bg-muted/30 px-2.5 py-1.5 text-[12.5px] text-foreground">
+              <div className="mb-1.5 break-words rounded-sm bg-muted/30 px-2.5 py-1.5 text-xs text-foreground">
                 <b>You</b> · {t.user}
               </div>
             )}
             <div className="mb-1 flex items-center justify-between gap-2">
               <span className="flex items-center gap-1.5 text-[11px] font-semibold" style={{ color: ACCENT }}>
-                <span aria-hidden>✦</span>
-                <span className="font-mono tabular-nums">#{i + 1}</span>
+                <ClaudeSpark className="size-3" />
+                {onOpenTranscript ? (
+                  <button
+                    type="button"
+                    onClick={onOpenTranscript}
+                    title="Back to transcript"
+                    className="font-mono tabular-nums underline-offset-2 hover:underline"
+                  >
+                    #{i + 1}
+                  </button>
+                ) : (
+                  <span className="font-mono tabular-nums">#{i + 1}</span>
+                )}
                 {i === 0 && (
                   <span className="rounded-full border border-border px-1.5 py-0 text-[9px] font-normal uppercase tracking-wide text-muted-foreground">
                     startup
@@ -752,7 +832,7 @@ function Feed({
                 <span className="font-mono text-[10px] text-muted-foreground">t+{t.min}m</span>
                 {sub[i] > 0 && (
                   <span
-                    className="rounded border border-dashed border-border px-1.5 py-0.5 font-mono text-[10.5px] tabular-nums"
+                    className="rounded border border-dashed border-border px-1.5 py-0.5 font-mono text-[10px] tabular-nums"
                     style={{ color: ACCENT }}
                     title={`≈${fk(t.subagentTokens || 0)} tok stayed in subagent context — only the summary returned`}
                   >
@@ -760,7 +840,7 @@ function Feed({
                   </span>
                 )}
                 <span
-                  className="min-w-[62px] rounded border border-border px-1.5 py-0.5 text-right font-mono text-[11.5px] font-semibold tabular-nums"
+                  className="min-w-[62px] rounded border border-border px-1.5 py-0.5 text-right font-mono text-[11px] font-semibold tabular-nums"
                   style={{ color: ACCENT }}
                 >
                   +{usd(pc[i])}
@@ -768,7 +848,7 @@ function Feed({
               </span>
             </div>
             {t.text && (
-              <div className="text-[12.5px] text-muted-foreground break-words">{t.text}</div>
+              <div className="text-xs text-muted-foreground break-words">{t.text}</div>
             )}
             {t.tools.length > 0 && (
               <div className="mt-1.5 flex flex-wrap gap-1.5">
@@ -778,7 +858,7 @@ function Feed({
                     <span
                       key={j}
                       className={cn(
-                        "rounded border border-border px-1.5 py-0.5 font-mono text-[10.5px]",
+                        "rounded border border-border px-1.5 py-0.5 font-mono text-[10px]",
                         cam ? "text-foreground" : "text-muted-foreground",
                       )}
                     >
@@ -811,11 +891,11 @@ function Feed({
               <div
                 key={`comp-${i}-${j}`}
                 className={cn(
-                  "flex flex-wrap items-center gap-x-1.5 border-y border-dashed border-border bg-muted/25 px-3 py-1.5 font-mono text-[10.5px] text-muted-foreground",
+                  "flex flex-wrap items-center gap-x-1.5 border-y border-dashed border-border bg-muted/25 px-3 py-1.5 font-mono text-[10px] text-muted-foreground",
                   cphase === "future" && "opacity-40 saturate-50",
                 )}
               >
-                <span style={{ color: ACCENT }}>⟲</span> Compacted ({c.trigger}) ·{" "}
+                <Shrink className="size-3 shrink-0" style={{ color: ACCENT }} /> Compacted ({c.trigger}) ·{" "}
                 {fk(c.preTokens)} → {fk(c.postTokens)} tokens · freed{" "}
                 {fk(c.preTokens - c.postTokens)}
               </div>
@@ -825,17 +905,7 @@ function Feed({
         );
       })}
     </PanelBody>
-    <button
-      type="button"
-      onClick={jumpToBottom}
-      aria-label="Jump to latest turn"
-      className={cn(
-        "absolute bottom-3 right-3 z-10 flex items-center gap-1 rounded-full border border-border bg-background/85 px-2.5 py-1 font-mono text-[10.5px] text-muted-foreground shadow-sm backdrop-blur transition-all hover:border-foreground/30 hover:text-foreground",
-        showJump ? "opacity-100" : "pointer-events-none translate-y-1 opacity-0",
-      )}
-    >
-      <span aria-hidden>↓</span> Jump to bottom
-    </button>
+    <ScrollJump scrollRef={feedRef} />
     </>
   );
 }

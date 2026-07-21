@@ -16,6 +16,7 @@ import {
 } from "@/components/ui/resizable";
 import { Terminal } from "@/components/terminal";
 import { ClampBox } from "@/components/ui/clamp-box";
+import { ScrollJump } from "@/components/ui/scroll-jump";
 import { MarkdownBody } from "@/components/markdown";
 import { Bell, Bot, Check, ChevronRight, Copy, CornerDownRight, PanelLeftOpen, X } from "lucide-react";
 import {
@@ -31,7 +32,7 @@ import {
 import { useIsMobile } from "@/hooks/use-is-mobile";
 import { cn } from "@/lib/utils";
 import { useSetAtom } from "jotai";
-import { mobileTopBarHiddenAtom, navCollapsedAtom } from "@/store/atoms";
+import { mobileTopBarHiddenAtom, navCollapsedAtom, selectedSessionAtom } from "@/store/atoms";
 import { ContextMeterView } from "@/components/context-meter-view";
 import {
   TranscriptMinimap,
@@ -180,6 +181,33 @@ function taskStatusClasses(status: string): string {
   return "bg-warning/15 text-warning"; // running / in_progress / unknown
 }
 
+/**
+ * "Listening for changes" status chip for the transcript toolbar. The open
+ * session is polled for new turns (see the tail loop in SessionsView), so this
+ * reassures that the view refreshes itself rather than being a stale snapshot. A
+ * running session pulses green (fast poll); a dormant one shows a calm dot.
+ */
+function ListeningIndicator({ live, compact = false }: { live: boolean; compact?: boolean }) {
+  return (
+    <span
+      title={
+        live
+          ? "This session is running — the transcript auto-refreshes with new messages every few seconds."
+          : "Watching this transcript — it auto-refreshes if new messages are written to the session."
+      }
+      className="flex shrink-0 items-center gap-1.5 text-[10px] text-muted-foreground"
+    >
+      <span
+        className={cn(
+          "inline-block size-1.5 rounded-full",
+          live ? "spend-livedot" : "bg-muted-foreground/40",
+        )}
+      />
+      {!compact && "Listening for changes"}
+    </span>
+  );
+}
+
 export function SessionsView({
   data,
   projectsPath,
@@ -226,32 +254,51 @@ export function SessionsView({
   const [sessionsOpen, setSessionsOpen] = useState(true);
   const setNavCollapsed = useSetAtom(navCollapsedAtom);
   const setMobileTopBarHidden = useSetAtom(mobileTopBarHiddenAtom);
+  const setSelectedSession = useSetAtom(selectedSessionAtom);
 
   useEffect(() => {
     setMobileTopBarHidden(isMobile && !!sessionId && !!projectName);
     return () => setMobileTopBarHidden(false);
   }, [isMobile, sessionId, projectName, setMobileTopBarHidden]);
 
+  // Publish the focused session so the top-right spend ticker can price it in
+  // "session" scope. Cleared on unmount (navigating away from the sessions view).
+  useEffect(() => {
+    setSelectedSession(projectName && sessionId ? { project: projectName, id: sessionId } : null);
+    return () => setSelectedSession(null);
+  }, [projectName, sessionId, setSelectedSession]);
+
   // Sliding columns (Finder-style): keep at most three columns open at once by
   // sliding the least-relevant one away as the user drills deeper —
   //   · browsing (no session picked) → nav + Projects + Sessions
-  //   · reading a transcript          → Projects + Sessions + transcript (nav slides away)
-  //   · context meter                 → transcript only (both rails + nav slide away)
+  //   · reading a session            → Projects + Sessions + detail (nav slides away)
   // Re-applied on mount and on every layout change; a manual chevron/nav toggle
-  // then acts as a temporary override until the next layout change.
-  const layout: "context" | "reading" | "browsing" =
-    paneMode === "context" ? "context" : sessionId ? "reading" : "browsing";
+  // then acts as a temporary override until the next layout change. The Context
+  // pane is just another tab within "reading" — switching to it deliberately
+  // leaves the rails where they are (no auto-collapse), since the layout key
+  // doesn't change so this effect never re-fires on transcript ⇄ context.
+  const layout: "reading" | "browsing" = sessionId ? "reading" : "browsing";
   const prevLayout = useRef<typeof layout | null>(null);
   useEffect(() => {
     // Phones don't have sliding rails — the drawer/back-bar navigation below
     // replaces them, so leave the shared nav atom alone.
     if (isMobile) return;
     if (prevLayout.current === layout) return;
+    const firstRun = prevLayout.current === null;
     prevLayout.current = layout;
-    setNavCollapsed(layout !== "browsing");
-    setProjectsOpen(layout !== "context");
-    setSessionsOpen(layout !== "context");
+    // Don't yank the sidebar shut on first load: a fresh visit lands in "reading"
+    // (newest session auto-selected), and users expect the nav to stay put. The
+    // Finder-style slide still kicks in when they actively drill in afterward.
+    if (!firstRun) setNavCollapsed(layout !== "browsing");
+    setProjectsOpen(true);
+    setSessionsOpen(true);
   }, [isMobile, layout, setNavCollapsed]);
+
+  // Is the focused session owned by a running process? Drives the poll cadence
+  // below: the transcript/terminal/meter tail new turns as Claude Code writes
+  // them — fast for known-live sessions, on a slower beat for the rest.
+  const focusedLive = !!project?.sessions.find((s) => s.id === sessionId)?.live;
+  const sessionSigRef = useRef("");
 
   useEffect(() => {
     setSubFocus([]);
@@ -260,32 +307,63 @@ export function SessionsView({
       return;
     }
     let cancelled = false;
-    setFetchState({ status: "loading" });
-    fetch(
-      `/api/session?project=${encodeURIComponent(projectName)}&id=${encodeURIComponent(sessionId)}`,
-    )
-      .then(async (r) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    sessionSigRef.current = "";
+
+    // `silent` refetches don't flash the loading state or churn React when nothing changed —
+    // a signature (event count + last event + subagent count) gates the setState.
+    const load = async (silent: boolean) => {
+      if (!silent) setFetchState({ status: "loading" });
+      try {
+        const r = await fetch(
+          `/api/session?project=${encodeURIComponent(projectName)}&id=${encodeURIComponent(sessionId)}`,
+          { cache: "no-store" },
+        );
         const body = await r.json();
         if (cancelled) return;
         if (!r.ok) {
-          setFetchState({ status: "error", message: body?.error ?? r.statusText });
-        } else {
-          setFetchState({
-            status: "ok",
-            events: body.events ?? [],
-            truncated: !!body.truncated,
-            subagents: body.subagents ?? [],
-          });
+          if (!silent) setFetchState({ status: "error", message: body?.error ?? r.statusText });
+          return;
         }
-      })
-      .catch((e) => {
-        if (cancelled) return;
-        setFetchState({ status: "error", message: String(e) });
-      });
+        const events = body.events ?? [];
+        const subagents = body.subagents ?? [];
+        const last = events[events.length - 1];
+        const sig = `${events.length}:${last?.uuid ?? last?.timestamp ?? ""}:${subagents.length}`;
+        if (silent && sig === sessionSigRef.current) return; // nothing new — leave state untouched
+        sessionSigRef.current = sig;
+        setFetchState({ status: "ok", events, truncated: !!body.truncated, subagents });
+      } catch (e) {
+        if (!cancelled && !silent) setFetchState({ status: "error", message: String(e) });
+      }
+    };
+
+    // Always tail the open session while the tab is visible. Known-live sessions
+    // poll fast; the rest poll on a slower beat so a session that goes live *after*
+    // page-load — when its `live` flag was still a stale server snapshot — starts
+    // tailing without a manual reload. The signature gate in `load` keeps unchanged
+    // polls from re-rendering, so idle sessions cost only a cheap fetch.
+    const schedule = () => {
+      if (cancelled || document.hidden) return;
+      timer = setTimeout(async () => {
+        await load(true);
+        schedule();
+      }, focusedLive ? 4000 : 12000);
+    };
+    load(false).finally(schedule);
+
+    const onVisible = () => {
+      if (!document.hidden) {
+        clearTimeout(timer);
+        void load(true).finally(schedule);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       cancelled = true;
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [projectName, sessionId]);
+  }, [projectName, sessionId, focusedLive]);
 
   // The timeline is a subagent branch graph — it has nothing to plot without
   // subagents, so its tab only appears once the loaded session has some. When a
@@ -342,24 +420,30 @@ export function SessionsView({
               >
                 Transcript
               </Toggle>
-              <Toggle active={effectivePaneMode === "cli"} onClick={() => setPaneMode("cli")}>
-                Terminal
-              </Toggle>
               {hasSubagents && (
                 <Toggle
                   active={effectivePaneMode === "timeline"}
                   onClick={() => setPaneMode("timeline")}
                 >
-                  Timeline
+                  Subagent
                 </Toggle>
               )}
               <Toggle active={effectivePaneMode === "context"} onClick={() => setPaneMode("context")}>
                 Context
               </Toggle>
+              <Toggle active={effectivePaneMode === "cli"} onClick={() => setPaneMode("cli")}>
+                Terminal
+              </Toggle>
+              {sessionId && <ListeningIndicator live={focusedLive} compact />}
             </MobileBackBar>
             {effectivePaneMode === "context" ? (
               projectName && sessionId ? (
-                <ContextMeterView project={projectName} id={sessionId} />
+                <ContextMeterView
+                  project={projectName}
+                  id={sessionId}
+                  live={focusedLive}
+                  onOpenTranscript={() => setPaneMode("transcript")}
+                />
               ) : (
                 <EmptyDetail title="Pick a session" hint="Choose a session first." />
               )
@@ -420,25 +504,36 @@ export function SessionsView({
           >
             Transcript
           </Toggle>
-          <Toggle active={effectivePaneMode === "cli"} onClick={() => setPaneMode("cli")}>
-            Terminal
-          </Toggle>
           {hasSubagents && (
             <Toggle
               active={effectivePaneMode === "timeline"}
               onClick={() => setPaneMode("timeline")}
             >
-              Timeline
+              Subagent
             </Toggle>
           )}
           <Toggle active={effectivePaneMode === "context"} onClick={() => setPaneMode("context")}>
             Context
           </Toggle>
+          <Toggle active={effectivePaneMode === "cli"} onClick={() => setPaneMode("cli")}>
+            Terminal
+          </Toggle>
+          {sessionId && (
+            <>
+              <span className="mx-1 h-3.5 w-px shrink-0 bg-border" aria-hidden />
+              <ListeningIndicator live={focusedLive} />
+            </>
+          )}
         </header>
         <Separator />
         {effectivePaneMode === "context" ? (
           projectName && sessionId ? (
-            <ContextMeterView project={projectName} id={sessionId} />
+            <ContextMeterView
+                  project={projectName}
+                  id={sessionId}
+                  live={focusedLive}
+                  onOpenTranscript={() => setPaneMode("transcript")}
+                />
           ) : (
             <EmptyDetail title="Pick a session" hint="Choose a session on the left." />
           )
@@ -544,17 +639,33 @@ function ProjectList({
           {visible.map((p) => {
             const last = p.sessions[0];
             const { name, parent } = splitProjectPath(p.decodedPath);
+            // Hoist the per-session live dot up to the project: lit if any session
+            // in this directory is live, pulsing if any is actively busy. Mirrors
+            // the dot in SessionList so the two rails read the same at a glance.
+            const liveSessions = p.sessions.filter((s) => s.live);
+            const anyBusy = liveSessions.some((s) => s.live?.status === "busy");
             return (
               <ListButton
                 key={p.name}
                 selected={selected === p.name}
                 onClick={() => onSelect(p.name)}
               >
-                <div className="truncate font-mono" title={p.decodedPath}>
-                  {name}
-                  {parent && (
-                    <span className="text-muted-foreground/60"> {parent}</span>
+                <div className="flex items-center gap-1.5 min-w-0">
+                  {liveSessions.length > 0 && (
+                    <span
+                      title={`${liveSessions.length} live session${liveSessions.length === 1 ? "" : "s"}${anyBusy ? " · busy" : ""}`}
+                      className={cn(
+                        "size-1.5 rounded-full shrink-0",
+                        anyBusy ? "bg-success animate-pulse" : "bg-success/50",
+                      )}
+                    />
                   )}
+                  <div className="truncate font-mono min-w-0" title={p.decodedPath}>
+                    {name}
+                    {parent && (
+                      <span className="text-muted-foreground/60"> {parent}</span>
+                    )}
+                  </div>
                 </div>
                 <div className="text-[11px] text-muted-foreground/80 mt-0.5 flex justify-between gap-2">
                   <span>{p.sessions.length} session{p.sessions.length === 1 ? "" : "s"}</span>
@@ -787,17 +898,6 @@ function Transcript({
   // the scroller + row list to measure pixel offsets from.
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLOListElement | null>(null);
-  // transcripts get long — reveal a jump-to-bottom pill once scrolled up from the end
-  const [showJump, setShowJump] = useState(false);
-  const syncJump = () => {
-    const el = scrollRef.current;
-    if (!el) return;
-    setShowJump(el.scrollHeight - el.scrollTop - el.clientHeight > 240);
-  };
-  const jumpToBottom = () =>
-    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
-  // re-evaluate when the filtered length changes (filter toggle / session switch)
-  useEffect(syncJump, [visible.length]);
   const rail = useMemo(() => buildRail(visible, byToolUse), [visible, byToolUse]);
   const minimapRows = useMemo<MinimapRow[]>(
     () => visible.map((e) => MINIMAP_STYLE[classifyEvent(e)] ?? MINIMAP_DEFAULT),
@@ -819,7 +919,6 @@ function Transcript({
       <div className="relative flex min-w-0 flex-1 min-h-0">
         <div
           ref={scrollRef}
-          onScroll={syncJump}
           className="min-w-0 flex-1 min-h-0 overflow-y-auto"
         >
           <EventList
@@ -850,17 +949,7 @@ function Transcript({
             </div>
           )}
         </div>
-        <button
-          type="button"
-          onClick={jumpToBottom}
-          aria-label="Jump to latest event"
-          className={cn(
-            "absolute bottom-3 right-3 z-10 flex items-center gap-1 rounded-full border bg-background/85 px-2.5 py-1 font-mono text-[10.5px] text-muted-foreground shadow-sm backdrop-blur transition-all hover:border-foreground/30 hover:text-foreground",
-            showJump ? "opacity-100" : "pointer-events-none translate-y-1 opacity-0",
-          )}
-        >
-          <span aria-hidden>↓</span> Jump to bottom
-        </button>
+        <ScrollJump scrollRef={scrollRef} itemCount={events.length} resetKey={sessionId ?? undefined} />
       </div>
       {!isMobile && visible.length > 30 && (
         <TranscriptMinimap
@@ -904,25 +993,6 @@ function Transcript({
               <span className="font-medium text-foreground tabular-nums">{visible.length}</span>
               <span> / {state.events.length} events</span>
             </span>
-            {sessionId && (
-              <>
-                <CopyControl
-                  value={sessionId}
-                  title="Copy session id"
-                  className="inline-flex items-center gap-1 font-mono"
-                  icon
-                >
-                  {sessionId.slice(0, 8)}
-                </CopyControl>
-                <CopyControl
-                  value={`claude --resume ${sessionId}`}
-                  title={`Copy "claude --resume ${sessionId}"`}
-                  copiedLabel="Copied"
-                >
-                  Resume
-                </CopyControl>
-              </>
-            )}
             {state.truncated && (
               <Badge variant="secondary" size="sm">
                 truncated to last 2000
@@ -934,6 +1004,16 @@ function Transcript({
               </Badge>
             )}
             <div className="ml-auto flex items-center gap-1.5">
+              {sessionId && (
+                <CopyControl
+                  value={sessionId}
+                  title="Copy session id"
+                  className="inline-flex items-center gap-1 font-mono"
+                  icon
+                >
+                  {sessionId.slice(0, 8)}
+                </CopyControl>
+              )}
               <Toggle
                 active={!filters.hideAttachments}
                 onClick={() => setFilters({ ...filters, hideAttachments: !filters.hideAttachments })}
@@ -1237,7 +1317,6 @@ function CliTranscript({
   const contentRef = useRef<HTMLDivElement | null>(null);
   const stuck = useRef(true);
   const lastTop = useRef(0);
-  const [showJump, setShowJump] = useState(false);
   const syncJump = () => {
     const el = scrollRef.current;
     if (!el) return;
@@ -1245,20 +1324,12 @@ function CliTranscript({
     if (el.scrollTop < lastTop.current - 2) stuck.current = false; // user scrolled up
     else if (dist < 8) stuck.current = true; // rode back down to the bottom
     lastTop.current = el.scrollTop;
-    setShowJump(dist > 240);
-  };
-  const jumpToBottom = () => {
-    const el = scrollRef.current;
-    if (!el) return;
-    stuck.current = true;
-    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
   };
   useEffect(() => {
     stuck.current = true;
     const el = scrollRef.current;
     const content = contentRef.current;
     if (!el) return;
-    setShowJump(false);
     // Markdown mounts, images decode, and Chrome's scroll-anchoring all nudge the
     // scroll after the first paint, so a one-shot pin drifts off the bottom. Keep
     // re-pinning every frame through a short settle window (unless the user has
@@ -1321,17 +1392,14 @@ function CliTranscript({
           )}
         </div>
       </div>
-      <button
-        type="button"
-        onClick={jumpToBottom}
-        aria-label="Jump to latest event"
-        className={cn(
-          "absolute bottom-3 right-3 z-10 flex items-center gap-1 rounded-full border bg-background/85 px-2.5 py-1 font-mono text-[10.5px] text-muted-foreground shadow-sm backdrop-blur transition-all hover:border-foreground/30 hover:text-foreground",
-          showJump ? "opacity-100" : "pointer-events-none translate-y-1 opacity-0",
-        )}
-      >
-        <span aria-hidden>↓</span> Jump to bottom
-      </button>
+      <ScrollJump
+        scrollRef={scrollRef}
+        itemCount={rows.length}
+        resetKey={rows[0]?.uuid ?? state.status}
+        onJump={(d) => {
+          stuck.current = d === "bottom";
+        }}
+      />
     </div>
   );
 }
@@ -1703,7 +1771,7 @@ function SessionTimeline({
   if (state.status === "loading") {
     return (
       <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-        Loading timeline…
+        Loading subagents…
       </div>
     );
   }
