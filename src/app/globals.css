@@ -4,6 +4,18 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* Pane chrome grid — every header/toolbar strip snaps to these so edges align
+   across columns. A single row is `h-row` followed by a 1px <Separator/>; a
+   double-height header (DetailHeader, GhostView) is `h-row-2`, sized to span
+   exactly two rows plus the separator line between them (2×40px + 1px). The
+   shell's top app bars sit on their own tier, `h-bar`. Never use raw h-10 /
+   h-11 / py-* for chrome rows. */
+@theme {
+  --spacing-row: 2.5rem;
+  --spacing-row-2: calc(5rem + 1px);
+  --spacing-bar: 2.75rem;
+}
+
 /* Pixelated Geist — a square redraw of Geist (asset from the iris project),
    used only for the wordmark. Body/UI text stays Geist; data stays Geist Mono. */
 @font-face {

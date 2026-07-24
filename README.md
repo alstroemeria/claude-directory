@@ -112,6 +112,28 @@ pnpm build && node scripts/prepare-standalone.mjs
 
 The last command builds and prepares the packaged standalone server that ships in the npm tarball. Windows is not yet tested for v0.1.x.
 
+### Testing the new-user / empty state
+
+The dashboard is easy to develop against a fully-populated `~/.claude` and accidentally break for
+brand-new users. Three fixture modes run the dev server against a synthetic Claude home under
+`.fixtures/` (gitignored) instead of your real one:
+
+```bash
+pnpm dev:missing         # CLAUDE_CONFIG_DIR points at a path that doesn't exist (true first launch)
+pnpm dev:empty           # an existing but completely empty Claude home (wiped on every run)
+pnpm dev:fake            # a persistent fake home you populate with real Claude runs
+```
+
+Populate the fake home organically by running the real CLI against it:
+
+```bash
+./scripts/claude-fake.sh              # interactive claude, writes into .fixtures/claude-fake
+alias claude-fake='<repo>/scripts/claude-fake.sh'
+```
+
+Fixture runs are fully isolated: the search index, dashboard state, and default port are all
+namespaced by a hash of `CLAUDE_CONFIG_DIR`, so they never mix with your real home's data.
+
 ### Releasing
 
 Publishing is automated by [`.github/workflows/release.yml`](.github/workflows/release.yml): bump `version` in `package.json`, merge to `main`, and CI compares it to npm — if it changed, it rebuilds the standalone runtime (via `prepublishOnly`), publishes to npm with provenance, and cuts a matching GitHub release. Set an `NPM_TOKEN` repo secret to enable publishing. Optionally set the `HOMEBREW_TAP_REPO` variable and `HOMEBREW_TAP_TOKEN` secret to auto-bump the Homebrew formula — see [`packaging/homebrew/`](packaging/homebrew/).

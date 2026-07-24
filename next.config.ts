@@ -3,6 +3,10 @@ import path from "path";
 
 const config: NextConfig = {
   devIndicators: false,
+  // Fixture dev servers (pnpm dev:empty / dev:fake, see README) need their own
+  // build dir so they can run alongside the normal `pnpm dev` — `next dev`
+  // takes an exclusive lock on distDir.
+  distDir: process.env.NEXT_DIST_DIR || ".next",
   images: {
     unoptimized: true,
   },

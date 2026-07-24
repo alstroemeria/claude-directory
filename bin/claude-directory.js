@@ -47,7 +47,7 @@ const REPO_ENGINE_PKG = path.join(
 const SEARCH_CONFIG = path.join(STATE_DIR, "search.json");
 const MODELS_DIR = path.join(os.homedir(), ".cache", "qmd", "models");
 const INDEX_DB = path.join(
-  os.homedir(), ".cache", "claude-directory", "search", "index.sqlite"
+  os.homedir(), ".cache", "claude-directory", `search${STATE_SUFFIX}`, "index.sqlite"
 );
 
 function ensureStateDir() {
@@ -397,6 +397,7 @@ function searchEnable(args) {
     }
     const cfg = readSearchConfig();
     cfg.remoteUrl = url.replace(/\/$/, "");
+    cfg.enabled = true;
     writeSearchConfig(cfg);
     console.log(`Remote search index set: ${cfg.remoteUrl}`);
     restartIfRunning();
@@ -404,7 +405,12 @@ function searchEnable(args) {
   }
 
   if (engineInstalled()) {
-    console.log("Local search is already enabled.");
+    // Engine present but semantic search is opt-in — flip the flag on so the
+    // dashboard actually loads it (default is off).
+    const cfg = readSearchConfig();
+    cfg.enabled = true;
+    writeSearchConfig(cfg);
+    console.log("Local search enabled.");
     restartIfRunning();
     return;
   }
@@ -452,10 +458,9 @@ function searchEnable(args) {
       process.exit(1);
     }
     const cfg = readSearchConfig();
-    if (cfg.remoteUrl) {
-      delete cfg.remoteUrl;
-      writeSearchConfig(cfg);
-    }
+    if (cfg.remoteUrl) delete cfg.remoteUrl;
+    cfg.enabled = true;
+    writeSearchConfig(cfg);
     console.log("\n✓ Local search enabled.");
     console.log("  Models (~300 MB+) download automatically on your first semantic search.");
     restartIfRunning();
@@ -467,10 +472,13 @@ function searchDisable(args) {
   let changed = false;
 
   const cfg = readSearchConfig();
-  if (cfg.remoteUrl) {
-    delete cfg.remoteUrl;
+  if (cfg.remoteUrl || cfg.enabled) {
+    if (cfg.remoteUrl) {
+      delete cfg.remoteUrl;
+      console.log("Cleared remote index.");
+    }
+    cfg.enabled = false;
     writeSearchConfig(cfg);
-    console.log("Cleared remote index.");
     changed = true;
   }
   if (fs.existsSync(ENGINE_DIR)) {

@@ -16,6 +16,49 @@ type ResultState =
   | { kind: "ok"; hits: SearchHit[]; tookMs: number; mode: SearchMode }
   | { kind: "error"; message: string };
 
+/**
+ * Ordering applied client-side to the returned hits — pure math over `score`
+ * and `mtimeMs`, so toggling never re-runs the (expensive) semantic pipeline.
+ * "best" blends relevance with recency; the other two are the pure extremes.
+ */
+type SortMode = "best" | "relevance" | "recent";
+
+const SORTS: { key: SortMode; label: string; title: string }[] = [
+  { key: "best", label: "best", title: "Blend relevance with recency" },
+  { key: "recent", label: "recent", title: "Most recent first" },
+  { key: "relevance", label: "relevance", title: "Best match first" },
+];
+
+// Recency half-life: a hit loses half its recency weight every ~30 days.
+const RECENCY_HALFLIFE_MS = 30 * 24 * 60 * 60 * 1000;
+const RECENCY_WEIGHT = 0.3;
+
+/** Reorder hits for the chosen sort; `pct` is the 0..1 value shown as "match %". */
+function rankHits(hits: SearchHit[], sort: SortMode): { hit: SearchHit; pct: number }[] {
+  if (hits.length === 0) return [];
+  if (sort === "recent") {
+    return [...hits]
+      .sort((a, b) => (b.mtimeMs ?? 0) - (a.mtimeMs ?? 0))
+      .map((hit) => ({ hit, pct: hit.score }));
+  }
+  if (sort === "relevance") {
+    return [...hits].sort((a, b) => b.score - a.score).map((hit) => ({ hit, pct: hit.score }));
+  }
+  // best: normalize relevance across the result set, decay recency, combine so
+  // a slightly-weaker-but-recent hit can outrank a strong-but-stale one.
+  const scores = hits.map((h) => h.score);
+  const min = Math.min(...scores);
+  const span = Math.max(...scores) - min || 1;
+  const now = Date.now();
+  return hits
+    .map((hit) => {
+      const rel = (hit.score - min) / span;
+      const rec = hit.mtimeMs ? Math.pow(0.5, (now - hit.mtimeMs) / RECENCY_HALFLIFE_MS) : 0;
+      return { hit, pct: (1 - RECENCY_WEIGHT) * rel + RECENCY_WEIGHT * rec };
+    })
+    .sort((a, b) => b.pct - a.pct);
+}
+
 function highlight(text: string, query: string) {
   const terms = query
     .split(/\s+/)
@@ -57,6 +100,7 @@ export function SearchView({
 }) {
   const [query, setQuery] = useState("");
   const [mode, setMode] = useState<SearchMode>("keyword");
+  const [sort, setSort] = useState<SortMode>("best");
   const [results, setResults] = useState<ResultState>({ kind: "idle" });
   const [info, setInfo] = useState<IndexInfo | null>(null);
   const seq = useRef(0);
@@ -150,8 +194,8 @@ export function SearchView({
     const parts: string[] = [];
     if (status.remoteUrl) {
       parts.push(`remote index · ${status.remoteUrl}`, `${status.corpusFiles} sessions exported`);
-    } else if (!status.qmdAvailable) {
-      parts.push("search not set up");
+    } else if (status.fallback) {
+      parts.push(`keyword only · ${status.corpusFiles} sessions · semantic needs qmd`);
     } else if (indexed === 0) {
       parts.push("no index yet");
     } else {
@@ -166,7 +210,7 @@ export function SearchView({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <header className="flex h-10 shrink-0 items-center gap-2 px-3">
+      <header className="flex h-row shrink-0 items-center gap-2 px-3">
         <Search className="size-3.5 shrink-0 text-muted-foreground" />
         <input
           autoFocus
@@ -190,10 +234,22 @@ export function SearchView({
           active={mode === "semantic"}
           onClick={() => setMode("semantic")}
           disabled={!semanticReady}
-          title={semanticReady ? undefined : "build embeddings first"}
+          title={
+            semanticReady
+              ? undefined
+              : status?.fallback
+                ? "qmd unavailable — semantic search is off"
+                : "build embeddings first"
+          }
         >
           semantic
         </Toggle>
+        <span className="mx-0.5 h-3.5 w-px shrink-0 bg-border" aria-hidden />
+        {SORTS.map((s) => (
+          <Toggle key={s.key} active={sort === s.key} onClick={() => setSort(s.key)} title={s.title}>
+            {s.label}
+          </Toggle>
+        ))}
         {results.kind === "ok" && (
           <Badge variant="secondary" size="sm" className="tabular-nums shrink-0">
             {results.hits.length} · {results.tookMs}ms
@@ -235,6 +291,7 @@ export function SearchView({
         <SearchResults
           results={results}
           query={query}
+          sort={sort}
           status={status}
           indexed={indexed}
           jobRunning={jobRunning}
@@ -249,6 +306,7 @@ export function SearchView({
 function SearchResults({
   results,
   query,
+  sort,
   status,
   indexed,
   jobRunning,
@@ -257,28 +315,31 @@ function SearchResults({
 }: {
   results: ResultState;
   query: string;
+  sort: SortMode;
   status: SearchStatus | null;
   indexed: number;
   jobRunning: boolean;
   onOpen: (hit: SearchHit) => void;
   onBuild: () => void;
 }) {
-  if (status && !status.qmdAvailable && !status.remoteUrl) {
-    return (
-      <EmptyDetail
-        title="Search isn't set up yet"
-        hint="Run  claude-directory search enable  to turn on local search (a one-time model download), or connect a remote index with  claude-directory search enable --remote <url>."
-      />
-    );
-  }
-  if (status && indexed === 0 && !status.remoteUrl && !jobRunning) {
+  // "Searchable docs": remote/qmd count when there's an engine, else the
+  // exported corpus that powers the keyword fallback.
+  const docs = status
+    ? status.remoteUrl
+      ? status.corpusFiles
+      : status.qmdAvailable
+        ? indexed
+        : status.corpusFiles
+    : 0;
+  if (status && !status.remoteUrl && docs === 0 && !jobRunning) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
         <p className="text-sm text-muted-foreground">No search index yet.</p>
         <p className="max-w-md text-xs text-muted-foreground/70">
-          Builds a local index of every session transcript in ~/.claude/projects
-          (keyword search is ready in seconds; embeddings for semantic search keep
-          building in the background).
+          Builds a searchable copy of every session transcript in ~/.claude/projects.
+          {status.fallback
+            ? " Keyword search runs with no setup; semantic search needs qmd (claude-directory search enable)."
+            : " Keyword search is ready in seconds; embeddings for semantic search keep building in the background."}
         </p>
         <button
           type="button"
@@ -295,7 +356,7 @@ function SearchResults({
       return (
         <EmptyDetail
           title="Search your sessions"
-          hint={`Full-text and semantic search across ${indexed || "your"} indexed Claude Code sessions.`}
+          hint={`Full-text and semantic search across ${docs || "your"} indexed Claude Code sessions.`}
         />
       );
     case "loading":
@@ -312,7 +373,7 @@ function SearchResults({
       }
       return (
         <div>
-          {results.hits.map((hit, i) => (
+          {rankHits(results.hits, sort).map(({ hit, pct }, i) => (
             <div key={`${hit.docid}-${i}`}>
               {i > 0 && <Separator />}
               <button
@@ -325,7 +386,7 @@ function SearchResults({
                     {highlight(hit.title, query)}
                   </span>
                   <span className="ml-auto shrink-0 text-[10px] tabular-nums text-muted-foreground">
-                    {Math.round(hit.score * 100)}%
+                    {Math.round(pct * 100)}%
                   </span>
                 </div>
                 <div className="mt-0.5 flex items-baseline gap-2 text-[11px] text-muted-foreground">

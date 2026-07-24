@@ -1,7 +1,7 @@
 "use client";
 
 import path from "path";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
 import {
@@ -213,6 +213,8 @@ export function SessionsView({
   projectsPath,
   focus,
   onSelect,
+  deepLinkTurn,
+  onTurnConsumed,
 }: {
   data: SessionsData;
   /** Absolute path of ~/.claude/projects — session paths are built under it. */
@@ -220,6 +222,9 @@ export function SessionsView({
   /** Path under projects/: "" | "<project>" | "<project>/<id>.jsonl". */
   focus: string;
   onSelect: (path: string, isDir: boolean) => void;
+  /** One-shot "scroll to turn n" hint from a `?t=<n>` deep link. */
+  deepLinkTurn?: { turn: number } | null;
+  onTurnConsumed?: () => void;
 }) {
   // Selection mirrors the files on disk: the shell's selected path names a
   // project dir and optionally a session jsonl. On desktop, missing segments
@@ -472,6 +477,8 @@ export function SessionsView({
                 setFilters={setFilters}
                 focus={subFocus}
                 onFocusChange={setSubFocus}
+                deepLinkTurn={deepLinkTurn}
+                onTurnConsumed={onTurnConsumed}
               />
             )}
           </>
@@ -497,7 +504,7 @@ export function SessionsView({
         onToggle={() => setSessionsOpen((o) => !o)}
       />
       <section className="flex-1 min-w-0 min-h-0 flex flex-col">
-        <header className="flex shrink-0 h-10 items-center gap-1.5 px-3">
+        <header className="flex shrink-0 h-row items-center gap-1.5 px-3">
           <Toggle
             active={effectivePaneMode === "transcript"}
             onClick={() => setPaneMode("transcript")}
@@ -562,6 +569,8 @@ export function SessionsView({
             setFilters={setFilters}
             focus={subFocus}
             onFocusChange={setSubFocus}
+            deepLinkTurn={deepLinkTurn}
+            onTurnConsumed={onTurnConsumed}
           />
         )}
       </section>
@@ -577,7 +586,7 @@ function CollapsedRail({ label, onToggle }: { label: string; onToggle: () => voi
           type="button"
           onClick={onToggle}
           title={`Expand ${label}`}
-          className="flex h-10 w-full items-center justify-center text-muted-foreground transition-colors hover:text-foreground"
+          className="flex h-row w-full items-center justify-center text-muted-foreground transition-colors hover:text-foreground"
         >
           <PanelLeftOpen className="size-4" />
         </button>
@@ -801,7 +810,8 @@ function CopyControl({
   icon = false,
   className,
 }: {
-  value: string;
+  /** A string, or a thunk resolved at click time (e.g. the live page URL). */
+  value: string | (() => string);
   title: string;
   children: React.ReactNode;
   copiedLabel?: React.ReactNode;
@@ -818,7 +828,7 @@ function CopyControl({
 
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(value);
+      await navigator.clipboard.writeText(typeof value === "function" ? value() : value);
       setCopied(true);
     } catch {
       // Clipboard access can be denied outside a secure context; only show
@@ -857,6 +867,8 @@ function Transcript({
   setFilters,
   focus,
   onFocusChange,
+  deepLinkTurn,
+  onTurnConsumed,
 }: {
   state: FetchState;
   sessionId?: string | null;
@@ -870,6 +882,9 @@ function Transcript({
    */
   focus: Subagent[];
   onFocusChange: (trail: Subagent[]) => void;
+  /** One-shot "scroll to turn n" hint from a `?t=<n>` deep link. */
+  deepLinkTurn?: { turn: number } | null;
+  onTurnConsumed?: () => void;
 }) {
   const isMobile = useIsMobile();
   const events = state.status === "ok" ? state.events : [];
@@ -898,6 +913,103 @@ function Transcript({
   // the scroller + row list to measure pixel offsets from.
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLOListElement | null>(null);
+
+  // Toggling Raw JSON reflows every row's height at once (rich preview ⇄ full
+  // JSON), so a plain scroll-offset restore lands wrong — ClampBox re-measures a
+  // frame later and shoves everything again. Instead, lock onto the row the user
+  // is reading: capture it + its offset from the viewport top, flag it for a
+  // brief focus highlight, then re-pin it to that same offset across a short
+  // settle window so late height changes don't fling the transcript. `showRaw`
+  // never changes which rows are visible (that's the Meta/Hooks/Thinking
+  // filters), so the captured row index stays valid.
+  const anchorRef = useRef<{ idx: number; delta: number } | null>(null);
+  const [focusIdx, setFocusIdx] = useState<number | null>(null);
+  const captureRawAnchor = () => {
+    const sc = scrollRef.current;
+    const ol = listRef.current;
+    if (!sc || !ol) return;
+    const scTop = sc.getBoundingClientRect().top;
+    // First row still crossing the top edge — the one the eye is anchored to.
+    for (const el of ol.querySelectorAll<HTMLElement>("li[data-ev-idx]")) {
+      const r = el.getBoundingClientRect();
+      if (r.bottom > scTop + 1) {
+        anchorRef.current = { idx: Number(el.dataset.evIdx), delta: r.top - scTop };
+        setFocusIdx(anchorRef.current.idx);
+        return;
+      }
+    }
+    anchorRef.current = null;
+  };
+  useLayoutEffect(() => {
+    const a = anchorRef.current;
+    anchorRef.current = null;
+    const sc = scrollRef.current;
+    const ol = listRef.current;
+    if (!a || !sc || !ol) return;
+    let raf = 0;
+    let frames = 0;
+    // Re-pin every frame through a short window: ClampBox clamps tall JSON one
+    // commit after mount, so a one-shot restore would already be a frame stale.
+    const pin = () => {
+      const el = ol.querySelector<HTMLElement>(`li[data-ev-idx="${a.idx}"]`);
+      if (el) {
+        const cur = el.getBoundingClientRect().top - sc.getBoundingClientRect().top;
+        const diff = cur - a.delta;
+        if (Math.abs(diff) > 0.5) sc.scrollTop += diff;
+      }
+      if (frames++ < 24) raf = requestAnimationFrame(pin);
+    };
+    pin();
+    return () => cancelAnimationFrame(raf);
+  }, [filters.showRaw]);
+  // Fade the focus highlight out once the toggle has settled.
+  useEffect(() => {
+    if (focusIdx === null) return;
+    const t = setTimeout(() => setFocusIdx(null), 1400);
+    return () => clearTimeout(t);
+  }, [focusIdx]);
+
+  // Deep link: a `?t=<n>` URL scrolls this transcript to turn n (absolute
+  // position in the full stream) once the session loads, then highlights it.
+  // If turn n is hidden by the active filters we land on the nearest visible
+  // row instead. The rAF lets the target row paint before we scroll; we consume
+  // the hint *after* scrolling (consuming first would flip the dep and let this
+  // effect's cleanup cancel the pending rAF), so it fires exactly once.
+  useEffect(() => {
+    if (!deepLinkTurn || state.status !== "ok") return;
+    const target = deepLinkTurn.turn - 1;
+    let idx = visible.indexOf(events[target]);
+    if (idx === -1) {
+      // Turn hidden by the active filters — land on the nearest visible row.
+      let bestDist = Infinity;
+      for (let i = 0; i < visible.length; i++) {
+        const d = Math.abs(events.indexOf(visible[i]) - target);
+        if (d < bestDist) {
+          bestDist = d;
+          idx = i;
+        }
+      }
+    }
+    if (idx === -1) {
+      onTurnConsumed?.();
+      return;
+    }
+    const scrollToRow = () =>
+      listRef.current
+        ?.querySelector<HTMLElement>(`li[data-ev-idx="${idx}"]`)
+        ?.scrollIntoView({ block: "center" });
+    // Direct (not rAF — rAF is throttled in a background tab, and a shared turn
+    // link often opens in one). One re-scroll absorbs late markdown/ClampBox
+    // reflow; consuming inside the timeout keeps it from cancelling itself.
+    scrollToRow();
+    setFocusIdx(idx);
+    const t = setTimeout(() => {
+      scrollToRow();
+      onTurnConsumed?.();
+    }, 250);
+    return () => clearTimeout(t);
+  }, [deepLinkTurn, state.status]);
+
   const rail = useMemo(() => buildRail(visible, byToolUse), [visible, byToolUse]);
   const minimapRows = useMemo<MinimapRow[]>(
     () => visible.map((e) => MINIMAP_STYLE[classifyEvent(e)] ?? MINIMAP_DEFAULT),
@@ -929,6 +1041,8 @@ function Transcript({
             onOpenSub={openSubFromMain}
             activeIds={activeIds}
             listRef={listRef}
+            focusIdx={focusIdx}
+            linkTurns
           />
           {orphans.length > 0 && (
             <div className="border-t">
@@ -988,7 +1102,7 @@ function Transcript({
       )}
       {state.status === "ok" && (
         <>
-          <header className="flex shrink-0 min-h-10 flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5 text-xs">
+          <header className="flex shrink-0 min-h-row flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5 text-xs">
             <span className="text-muted-foreground">
               <span className="font-medium text-foreground tabular-nums">{visible.length}</span>
               <span> / {state.events.length} events</span>
@@ -1034,7 +1148,10 @@ function Transcript({
               </Toggle>
               <Toggle
                 active={filters.showRaw}
-                onClick={() => setFilters({ ...filters, showRaw: !filters.showRaw })}
+                onClick={() => {
+                  captureRawAnchor();
+                  setFilters({ ...filters, showRaw: !filters.showRaw });
+                }}
               >
                 Raw JSON
               </Toggle>
@@ -1571,6 +1688,8 @@ function EventList({
   onOpenSub,
   activeIds,
   listRef,
+  focusIdx = null,
+  linkTurns = false,
 }: {
   events: SessionEvent[];
   byToolUse: Map<string, Subagent>;
@@ -1579,9 +1698,21 @@ function EventList({
   onOpenSub: (s: Subagent) => void;
   activeIds: Set<string>;
   listRef?: React.Ref<HTMLOListElement>;
+  /** Index of the row to briefly highlight after a Raw JSON toggle. */
+  focusIdx?: number | null;
+  /** Main transcript only: the #n chip copies a `?t=<turn>` deep link. */
+  linkTurns?: boolean;
 }) {
   const visible = useMemo(() => filterEvents(events, filters), [events, filters]);
   const rail = useMemo(() => buildRail(visible, byToolUse), [visible, byToolUse]);
+  // Turn number = absolute position in the full stream (not the filtered view),
+  // so a given row keeps its number as the Meta/Hooks/Thinking filters hide and
+  // show siblings — "turn 88" stays turn 88.
+  const turnOf = useMemo(() => {
+    const m = new Map<SessionEvent, number>();
+    events.forEach((e, i) => m.set(e, i + 1));
+    return m;
+  }, [events]);
   return (
     <ol ref={listRef} className={cn("divide-y", rail && "relative")}>
       {rail && (
@@ -1594,12 +1725,18 @@ function EventList({
       {visible.map((e, i) => {
         const sub = isAgentToolUse(e) ? byToolUse.get(e.toolUseId!) : undefined;
         return (
-          <li key={e.uuid ?? i} className={cn(rail && "flex")}>
+          <li key={e.uuid ?? i} data-ev-idx={i} className={cn(rail && "flex")}>
             {rail && (
               <RailGutter rail={rail} index={i} activeIds={activeIds} onOpenSub={onOpenSub} />
             )}
             <div className={cn(rail && "min-w-0 flex-1")}>
-              <EventRow ev={e} showRaw={showRaw} />
+              <EventRow
+                ev={e}
+                showRaw={showRaw}
+                focused={i === focusIdx}
+                turn={turnOf.get(e)}
+                linkTurn={linkTurns}
+              />
               {sub && (
                 <div className="px-3 pb-2">
                   <SubagentCard
@@ -1693,7 +1830,7 @@ function SubagentPane({
   const activeIds = new Set(trail.map((s) => s.toolUseId).filter(Boolean) as string[]);
   return (
     <div className="flex min-h-0 flex-1 flex-col border-l border-violet/20 bg-violet/[0.02]">
-      <header className="flex min-h-10 shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 px-3 py-2 text-xs">
+      <header className="flex min-h-row shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 px-3 py-2 text-xs">
         <Bot className="size-3.5 shrink-0 text-violet" />
         <button
           className="text-muted-foreground hover:text-foreground"
@@ -2155,16 +2292,53 @@ function classifyEvent(ev: SessionEvent): Kind {
   return "meta";
 }
 
-function EventRow({ ev, showRaw }: { ev: SessionEvent; showRaw: boolean }) {
+function EventRow({
+  ev,
+  showRaw,
+  focused = false,
+  turn,
+  linkTurn = false,
+}: {
+  ev: SessionEvent;
+  showRaw: boolean;
+  focused?: boolean;
+  /** 1-based turn number for this row. */
+  turn?: number;
+  /** When set, the #n chip copies a `?t=<turn>` deep link; else the uuid. */
+  linkTurn?: boolean;
+}) {
   const kind = classifyEvent(ev);
   return (
     <div
       className={cn(
-        "px-3 py-2 hover:bg-muted/40",
+        // Ring/tint fade out via transition once the post-toggle highlight
+        // clears; ring uses box-shadow so it never nudges layout.
+        "px-3 py-2 hover:bg-muted/40 transition-[background-color,box-shadow] duration-700",
         ev.isAgentProgress && "border-l-2 border-violet/50 bg-violet/[0.03]",
+        focused && "bg-info/10 ring-2 ring-inset ring-info duration-150",
       )}
     >
       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground mb-1">
+        {turn !== undefined && (
+          <CopyControl
+            value={
+              linkTurn
+                ? () => `${window.location.origin}${window.location.pathname}?t=${turn}`
+                : ev.uuid ?? String(turn)
+            }
+            title={
+              linkTurn
+                ? "Copy link to this turn"
+                : ev.uuid
+                  ? `Copy id · ${ev.uuid}`
+                  : "Copy turn number"
+            }
+            copiedLabel="copied"
+            className="-ml-1.5 font-mono tabular-nums text-muted-foreground/60"
+          >
+            #{turn}
+          </CopyControl>
+        )}
         <Badge variant="secondary" className={cn("text-[10px]", KIND_STYLES[kind])}>
           {kind}
         </Badge>
@@ -2181,8 +2355,7 @@ function EventRow({ ev, showRaw }: { ev: SessionEvent; showRaw: boolean }) {
         )}
         <span className="ml-auto font-mono">{formatBytes(ev.raw_size)}</span>
       </div>
-      <EventBody ev={ev} kind={kind} />
-      {showRaw && <RawJson value={ev.raw} />}
+      {showRaw ? <RawJson value={ev.raw} /> : <EventBody ev={ev} kind={kind} />}
     </div>
   );
 }
@@ -2725,13 +2898,11 @@ function formatScalar(v: unknown): string {
 
 function RawJson({ value }: { value: unknown }) {
   return (
-    <Disclosure label="raw json" className="mt-2">
-      <ClampBox className="mt-1" collapsedHeight={384}>
-        <pre className="px-3 py-2 bg-muted/40 rounded whitespace-pre-wrap font-mono">
-          {JSON.stringify(value, null, 2)}
-        </pre>
-      </ClampBox>
-    </Disclosure>
+    <ClampBox className="mt-1" collapsedHeight={384}>
+      <pre className="px-3 py-2 bg-muted/40 rounded whitespace-pre-wrap font-mono text-xs">
+        {JSON.stringify(value, null, 2)}
+      </pre>
+    </ClampBox>
   );
 }
 

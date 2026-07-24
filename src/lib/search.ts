@@ -2,7 +2,7 @@ import { promises as fs } from "fs";
 import os from "os";
 import path from "path";
 import type { QMDStore } from "@tobilu/qmd";
-import { claudeDir } from "./claude-paths";
+import { claudeDir, claudeDirSuffix } from "./claude-paths";
 import { decodeProjectName } from "./sessions";
 
 /**
@@ -19,11 +19,18 @@ import { decodeProjectName } from "./sessions";
  */
 
 const projectsDir = path.join(claudeDir, "projects");
-const cacheRoot = path.join(os.homedir(), ".cache", "claude-directory", "search");
+const cacheRoot = path.join(os.homedir(), ".cache", "claude-directory", `search${claudeDirSuffix}`);
 const corpusDir = path.join(cacheRoot, "corpus");
 const manifestFile = path.join(cacheRoot, "manifest.json");
 const dbPath = path.join(cacheRoot, "index.sqlite");
 const versionFile = path.join(cacheRoot, "corpus-version");
+
+// App-level search config, shared with the CLI (bin/claude-directory.js reads
+// and writes the same file). Lives outside the cache so it survives a purge.
+const stateDir = path.join(os.homedir(), ".claude-directory");
+const searchConfigFile = path.join(stateDir, "search.json");
+// Embedding models are shared across every qmd usage (not per-dashboard).
+const modelsDir = path.join(os.homedir(), ".cache", "qmd", "models");
 
 const COLLECTION = "sessions";
 const MAX_MESSAGE_CHARS = 50_000;
@@ -36,6 +43,22 @@ const MAX_COMMAND_CHARS = 1_000;
 const CORPUS_VERSION = 2;
 
 export type SearchMode = "keyword" | "semantic";
+
+/** On-disk locations + sizes so the UI can show where the index lives. */
+export type SearchStorage = {
+  /** ~-relative dir holding index.sqlite + corpus + manifest. */
+  indexDir: string;
+  /** index.sqlite (+ wal/shm) bytes. */
+  indexBytes: number;
+  /** Derived markdown corpus bytes. */
+  corpusBytes: number;
+  /** ~-relative shared models dir. */
+  modelsDir: string;
+  /** Downloaded embedding/rerank model bytes (0 until first semantic search). */
+  modelsBytes: number;
+  /** ~-relative opt-in config file. */
+  configFile: string;
+};
 
 export type SearchHit = {
   sessionId: string;
@@ -56,6 +79,19 @@ export type SearchStatus = {
   qmdAvailable: boolean;
   qmdError: string | null;
   remoteUrl: string | null;
+  /**
+   * True when keyword search is served by the built-in JS fallback because the
+   * qmd engine isn't loaded (opt-in off, not installed, or failed to load) and
+   * there's no remote index. Keyword still works against the exported corpus;
+   * only semantic search is unavailable.
+   */
+  fallback: boolean;
+  /** Opt-in flag: is semantic search (qmd) turned on for this dashboard? */
+  enabled: boolean;
+  /** Is the qmd engine present on disk (installed sidecar or repo dep)? */
+  engineInstalled: boolean;
+  /** Where the index/corpus/models live, with sizes. */
+  storage: SearchStorage;
   corpusFiles: number;
   /** Background refresh cadence in seconds; 0 when auto-indexing is off. */
   autoIndexSeconds: number;
@@ -94,6 +130,9 @@ type SearchGlobals = {
   storeError?: string | null;
   job?: IndexJob;
   autoIndexTimer?: NodeJS.Timeout | null;
+  fallbackIndex?: FallbackIndex | null;
+  fallbackPromise?: Promise<FallbackIndex> | null;
+  storageCache?: { at: number; value: SearchStorage } | null;
 };
 
 const g = globalThis as typeof globalThis & { __claudeDashSearch?: SearchGlobals };
@@ -396,9 +435,118 @@ export async function exportCorpus(
   return result;
 }
 
+// ── opt-in config ───────────────────────────────────────────────────────────
+//
+// Semantic search (qmd) is an advanced, opt-in feature: it loads a native
+// engine sidecar and downloads ~300MB of models. `enabled` (in
+// ~/.claude-directory/search.json, shared with the CLI) gates whether the
+// dashboard loads qmd at all — default OFF, so a plain user gets the zero-setup
+// keyword fallback and nothing heavy loads unless they turn it on.
+
+type SearchConfig = { enabled?: boolean; remoteUrl?: string };
+
+async function readSearchConfig(): Promise<SearchConfig> {
+  try {
+    return JSON.parse(await fs.readFile(searchConfigFile, "utf8")) as SearchConfig;
+  } catch {
+    return {};
+  }
+}
+
+/** Opt-in flag; default off. A remote index counts as enabled (needs no engine). */
+async function searchEnabled(): Promise<boolean> {
+  if (remoteUrl()) return true;
+  return (await readSearchConfig()).enabled === true;
+}
+
+/** Flip the opt-in flag and reset the store cache so getStore() re-decides live. */
+export async function setSearchEnabled(enabled: boolean): Promise<void> {
+  const cur = await readSearchConfig();
+  await fs.mkdir(stateDir, { recursive: true });
+  await fs.writeFile(searchConfigFile, JSON.stringify({ ...cur, enabled }, null, 2));
+  globals.store = undefined;
+  globals.storePromise = undefined;
+  globals.storeError = null;
+}
+
+// ── storage sizes ────────────────────────────────────────────────────────────
+
+function tildify(p: string): string {
+  const home = os.homedir();
+  return p.startsWith(home) ? `~${p.slice(home.length)}` : p;
+}
+
+async function fileBytes(p: string): Promise<number> {
+  try {
+    return (await fs.stat(p)).size;
+  } catch {
+    return 0;
+  }
+}
+
+/** Recursive byte sum for a directory (corpus is 2 levels; models is flat). */
+async function dirBytes(dir: string): Promise<number> {
+  let entries;
+  try {
+    entries = await fs.readdir(dir, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+  let total = 0;
+  for (const e of entries) {
+    const full = path.join(dir, e.name);
+    total += e.isDirectory() ? await dirBytes(full) : await fileBytes(full);
+  }
+  return total;
+}
+
+/** Where the index/corpus/models live + sizes. Cached 15s — polled by status. */
+async function getStorage(): Promise<SearchStorage> {
+  const now = Date.now();
+  const cached = globals.storageCache;
+  if (cached && now - cached.at < 15_000) return cached.value;
+  const [idx, wal, shm, corpusBytes, modelsBytes] = await Promise.all([
+    fileBytes(dbPath),
+    fileBytes(`${dbPath}-wal`),
+    fileBytes(`${dbPath}-shm`),
+    dirBytes(corpusDir),
+    dirBytes(modelsDir),
+  ]);
+  const value: SearchStorage = {
+    indexDir: tildify(cacheRoot),
+    indexBytes: idx + wal + shm,
+    corpusBytes,
+    modelsDir: tildify(modelsDir),
+    modelsBytes,
+    configFile: tildify(searchConfigFile),
+  };
+  globals.storageCache = { at: now, value };
+  return value;
+}
+
+/** Cheap fs probe: is the qmd engine present (installed sidecar or repo dep)? */
+async function engineInstalled(): Promise<boolean> {
+  const candidates = [
+    path.join(stateDir, "engine", "node_modules", "@tobilu", "qmd", "package.json"),
+    path.join(process.cwd(), "node_modules", "@tobilu", "qmd", "package.json"),
+  ];
+  for (const p of candidates) {
+    try {
+      await fs.access(p);
+      return true;
+    } catch {
+      // try next candidate
+    }
+  }
+  return false;
+}
+
 // ── qmd store ──────────────────────────────────────────────────────────────
 
 async function getStore(): Promise<QMDStore | null> {
+  // Opt-in gate: never load the native engine unless the user turned it on.
+  // Checked before the cache so toggling off drops an already-loaded store.
+  if (!(await searchEnabled())) return null;
   if (globals.store !== undefined) return globals.store;
   globals.storePromise ??= (async () => {
     try {
@@ -422,6 +570,133 @@ async function getStore(): Promise<QMDStore | null> {
     }
   })();
   return globals.storePromise;
+}
+
+// ── non-qmd keyword fallback ────────────────────────────────────────────────
+//
+// When the qmd engine can't load (native deps, unsupported platform) and no
+// remote index is configured, keyword search still works: a small in-memory
+// BM25 index over the exported markdown corpus. No native deps, no model
+// download. Rebuilt lazily whenever the corpus manifest changes (by mtime), so
+// it tracks the background auto-index refresher for free.
+
+type FallbackDoc = { sessionId: string; tf: Map<string, number>; len: number; text: string };
+type FallbackIndex = {
+  docs: FallbackDoc[];
+  df: Map<string, number>;
+  avgdl: number;
+  manifestMtime: number;
+};
+
+function tokenize(s: string): string[] {
+  return s.toLowerCase().match(/[a-z0-9]+/g) ?? [];
+}
+
+async function manifestMtime(): Promise<number> {
+  try {
+    return (await fs.stat(manifestFile)).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
+async function buildFallbackIndex(): Promise<FallbackIndex> {
+  const manifest = await readManifest();
+  const mtime = await manifestMtime();
+  const docs: FallbackDoc[] = [];
+  const df = new Map<string, number>();
+  let totalLen = 0;
+  for (const [sessionId, entry] of Object.entries(manifest)) {
+    const mdPath = path.join(corpusDir, entry.project, `${sessionId}.md`);
+    let text: string;
+    try {
+      text = await fs.readFile(mdPath, "utf8");
+    } catch {
+      continue;
+    }
+    const tokens = tokenize(text);
+    const tf = new Map<string, number>();
+    for (const tk of tokens) tf.set(tk, (tf.get(tk) ?? 0) + 1);
+    for (const term of tf.keys()) df.set(term, (df.get(term) ?? 0) + 1);
+    docs.push({ sessionId, tf, len: tokens.length, text });
+    totalLen += tokens.length;
+  }
+  return { docs, df, avgdl: docs.length ? totalLen / docs.length : 0, manifestMtime: mtime };
+}
+
+async function getFallbackIndex(): Promise<FallbackIndex> {
+  const mtime = await manifestMtime();
+  const cached = globals.fallbackIndex;
+  if (cached && cached.manifestMtime === mtime) return cached;
+  // De-dupe concurrent builds; result is re-checked against mtime by callers.
+  globals.fallbackPromise ??= buildFallbackIndex().finally(() => {
+    globals.fallbackPromise = null;
+  });
+  const idx = await globals.fallbackPromise;
+  globals.fallbackIndex = idx;
+  return idx;
+}
+
+/** Snippet line = the corpus line hitting the most query terms (skip headings). */
+function fallbackSnippet(text: string, terms: string[]): { line: number; snippet: string } {
+  const lines = text.split("\n");
+  let bestLine = 0;
+  let bestHits = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const lower = lines[i].toLowerCase();
+    if (lower.startsWith("#") || lower.startsWith("- ")) continue;
+    let hits = 0;
+    for (const t of terms) if (lower.includes(t)) hits++;
+    if (hits > bestHits) {
+      bestHits = hits;
+      bestLine = i;
+    }
+  }
+  const start = Math.max(0, bestLine - 1);
+  const snippet = lines.slice(start, bestLine + 3).join("\n").trim().slice(0, 300);
+  return { line: bestLine + 1, snippet };
+}
+
+async function searchFallback(q: string, limit: number): Promise<SearchHit[]> {
+  const terms = [...new Set(tokenize(q))].filter((t) => t.length >= 2);
+  if (terms.length === 0) return [];
+  const idx = await getFallbackIndex();
+  const manifest = await readManifest();
+  const N = idx.docs.length || 1;
+  const avgdl = idx.avgdl || 1;
+  const k1 = 1.5;
+  const b = 0.75;
+  const scored: { sessionId: string; score: number; text: string }[] = [];
+  for (const doc of idx.docs) {
+    let score = 0;
+    for (const term of terms) {
+      const tf = doc.tf.get(term);
+      if (!tf) continue;
+      const dfv = idx.df.get(term) ?? 1;
+      const idf = Math.log(1 + (N - dfv + 0.5) / (dfv + 0.5));
+      score += idf * ((tf * (k1 + 1)) / (tf + k1 * (1 - b + (b * doc.len) / avgdl)));
+    }
+    if (score > 0) scored.push({ sessionId: doc.sessionId, score, text: doc.text });
+  }
+  scored.sort((a, b) => b.score - a.score);
+  const top = scored.slice(0, limit);
+  const maxScore = top[0]?.score || 1;
+  const hits: SearchHit[] = [];
+  for (const s of top) {
+    const { line, snippet } = fallbackSnippet(s.text, terms);
+    const hit = await hitFromDoc({
+      sessionId: s.sessionId,
+      title: manifest[s.sessionId]?.title ?? s.sessionId,
+      snippet,
+      line,
+      // Normalize to 0..1 so the UI's "match %" reads sensibly (top hit = 100%).
+      score: s.score / maxScore,
+      docid: s.sessionId,
+      manifest,
+    });
+    if (hit) hits.push(hit);
+  }
+  return hits;
 }
 
 // ── search ─────────────────────────────────────────────────────────────────
@@ -541,6 +816,12 @@ export async function searchTranscripts(
 
   const store = await getStore();
   if (!store) {
+    // No qmd engine: keyword still works via the in-memory fallback; semantic
+    // (embeddings + rerank) genuinely needs qmd or a remote index.
+    if (mode === "keyword") {
+      const hits = await searchFallback(q, limit);
+      return { hits, tookMs: Date.now() - start };
+    }
     throw new SearchUnavailableError(globals.storeError ?? "qmd not available");
   }
   const { extractSnippet } = await import("@tobilu/qmd");
@@ -619,12 +900,20 @@ export async function getSearchStatus(): Promise<SearchStatus> {
     // corpus not built yet
   }
 
+  const enabled = await searchEnabled();
+  const engineOnDisk = await engineInstalled();
+  const storage = await getStorage();
+
   const remote = remoteUrl();
   if (remote) {
     return {
       qmdAvailable: true,
       qmdError: null,
       remoteUrl: remote,
+      fallback: false,
+      enabled: true,
+      engineInstalled: engineOnDisk,
+      storage,
       corpusFiles,
       autoIndexSeconds: autoIndexIntervalSeconds(),
       index: null,
@@ -649,6 +938,10 @@ export async function getSearchStatus(): Promise<SearchStatus> {
     qmdAvailable: store !== null,
     qmdError: globals.storeError ?? null,
     remoteUrl: null,
+    fallback: store === null,
+    enabled,
+    engineInstalled: engineOnDisk,
+    storage,
     corpusFiles,
     autoIndexSeconds: autoIndexIntervalSeconds(),
     index,
@@ -697,7 +990,11 @@ export function startIndexBuild(opts: { embed?: boolean } = {}): {
 
       const store = await getStore();
       if (!store) {
-        throw new Error(globals.storeError ?? "qmd not available");
+        // No qmd engine — the exported corpus alone powers keyword fallback.
+        // The next fallback search picks it up via the manifest-mtime check.
+        j.phase = "done";
+        j.detail = `exported ${exported.written} sessions (keyword only)`;
+        return;
       }
 
       j.phase = "index";
@@ -778,12 +1075,14 @@ export function ensureAutoIndex(): void {
     return;
   }
   const tick = async () => {
-    // Remote mode indexes on the server; a local tick must not write anything
-    // (no corpus export, no cache) unless the engine is actually loadable.
-    // Probing the store first means a machine where search is disabled or qmd
-    // failed to load stays completely read-only — no side effects, no writes.
-    if (!remoteUrl() && !(await getStore())) return;
-    startIndexBuild({ embed: true });
+    // With a remote index or a loadable qmd engine, run the full pipeline
+    // (export → index → embed-if-needed). Otherwise just keep the markdown
+    // corpus current — cheap, model-free, and enough for the keyword fallback.
+    if (remoteUrl() || (await getStore())) {
+      startIndexBuild({ embed: true });
+    } else {
+      await exportCorpus().catch(() => {});
+    }
   };
   const timer = setInterval(tick, seconds * 1000);
   timer.unref?.();

@@ -1,6 +1,6 @@
 {
   "name": "@alstroemeria/claude-directory",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Explore your Claude Code home (~/.claude) — a local, read-only, educational dashboard for sessions, transcripts, agents, skills, hooks, commands, memory, todos, plans, and history, with an explain mode aligned to Anthropic's official .claude directory docs. Unofficial; not affiliated with Anthropic.",
   "license": "MIT",
   "author": "Jacky Mok",
@@ -38,6 +38,9 @@
   },
   "scripts": {
     "dev": "next dev",
+    "dev:empty": "rm -rf .fixtures/claude-empty && mkdir -p .fixtures/claude-empty && CLAUDE_CONFIG_DIR=\"$PWD/.fixtures/claude-empty\" NEXT_DIST_DIR=.next-fixture next dev",
+    "dev:missing": "rm -rf .fixtures/claude-missing && CLAUDE_CONFIG_DIR=\"$PWD/.fixtures/claude-missing\" NEXT_DIST_DIR=.next-fixture next dev",
+    "dev:fake": "mkdir -p .fixtures/claude-fake && CLAUDE_CONFIG_DIR=\"$PWD/.fixtures/claude-fake\" NEXT_DIST_DIR=.next-fixture next dev",
     "build": "next build --webpack",
     "start": "next start",
     "dashboard": "node ./bin/claude-directory.js dashboard",

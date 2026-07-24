@@ -43,7 +43,7 @@ export function SidebarHeader({
   const showFilter = onFilterChange !== undefined;
   return (
     <>
-      <div className="flex shrink-0 h-10 items-center gap-2 px-3">
+      <div className="flex shrink-0 h-row items-center gap-2 px-3">
         <span className="text-xs text-muted-foreground shrink-0">{label}</span>
         {showFilter && (
           <input
@@ -123,7 +123,7 @@ export function MobileBackBar({
 }) {
   return (
     <>
-      <div className="flex h-10 shrink-0 items-center gap-1 pr-3">
+      <div className="flex h-row shrink-0 items-center gap-1 pr-3">
         <button
           type="button"
           onClick={onBack}
@@ -313,11 +313,7 @@ export function FileBrowser({
   );
   const detailPane = (
     <section className="flex-1 min-w-0 min-h-0 flex flex-col">
-      {hint && (
-        <div className="flex h-10 items-center px-4 border-b text-[11px] text-muted-foreground shrink-0">
-          <span className="truncate">{hint}</span>
-        </div>
-      )}
+      {hint && <PaneHint>{hint}</PaneHint>}
       {detail}
     </section>
   );
@@ -344,6 +340,22 @@ export function FileBrowser({
   );
 }
 
+/**
+ * One-row explainer strip above a detail pane. Same grid unit as
+ * SidebarHeader (h-row + Separator) so their bottom edges align across
+ * columns.
+ */
+export function PaneHint({ children }: { children: ReactNode }) {
+  return (
+    <>
+      <div className="flex h-row items-center px-4 text-[11px] text-muted-foreground shrink-0">
+        <span className="truncate">{children}</span>
+      </div>
+      <Separator />
+    </>
+  );
+}
+
 export function DetailHeader({
   title,
   subtitle,
@@ -359,7 +371,7 @@ export function DetailHeader({
 }) {
   return (
     <>
-      <header className="flex shrink-0 flex-col gap-0.5 px-4 py-2.5 overflow-hidden">
+      <header className="flex shrink-0 h-row-2 flex-col justify-center gap-0.5 px-4 overflow-hidden">
         <div className="flex items-center gap-2 min-w-0">
           <h1 className="text-sm font-medium truncate">{title}</h1>
           {badges}

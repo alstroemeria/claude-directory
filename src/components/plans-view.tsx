@@ -108,8 +108,8 @@ function PlanDetail({
   return (
     <>
       <DetailHeader
-        title={meta.title}
-        meta={`${meta.id}.md · ${formatDate(meta.mtimeMs)} · ${formatBytes(meta.size)}`}
+        title={`${meta.id}.md`}
+        meta={`${formatDate(meta.mtimeMs)} · ${formatBytes(meta.size)}`}
         filePath={`${rootPath}/plans/${meta.id}.md`}
       />
       {state.status === "loading" && (

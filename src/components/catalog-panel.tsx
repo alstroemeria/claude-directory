@@ -193,7 +193,7 @@ export function CatalogEducation({
 export function GhostView({ node, scopeLabel }: { node: CatalogNode; scopeLabel: string }) {
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <header className="flex shrink-0 flex-col gap-0.5 px-4 py-2.5">
+      <header className="flex shrink-0 h-row-2 flex-col justify-center gap-0.5 px-4">
         <div className="flex items-center gap-2">
           <h1 className="truncate text-sm font-medium">{node.label}</h1>
           <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">not present</span>

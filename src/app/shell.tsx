@@ -2,15 +2,17 @@
 
 import path from "path";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useAtom, useAtomValue } from "jotai";
+import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import type { PanelImperativeHandle } from "react-resizable-panels";
-import { Menu, PanelLeftClose, Search, X } from "lucide-react";
+import { Menu, PanelLeftClose, Search, Settings2, X } from "lucide-react";
 import {
   activeProjectAtom,
   explainModeAtom,
   mobileTopBarHiddenAtom,
   navCollapsedAtom,
+  recentsAtom,
   scopeAtom,
+  type RecentVisit,
   type Scope,
 } from "@/store/atoms";
 import { useIsMobile } from "@/hooks/use-is-mobile";
@@ -20,7 +22,9 @@ import { FlowerMark } from "@/components/ui/flower-mark";
 import { Separator } from "@/components/ui/separator";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { PaletteToggle } from "@/components/palette-toggle";
-import { CommandPalette } from "@/components/command-palette";
+import { IndexStatusIndicator } from "@/components/index-status-indicator";
+import { SettingsDialog } from "@/components/settings-dialog";
+import { CommandPalette, NAV_ITEMS } from "@/components/command-palette";
 import { FileTree, type TreeMode } from "@/components/file-tree";
 import { DirView, FileView, ProjectHome } from "@/components/path-views";
 import { GhostView } from "@/components/catalog-panel";
@@ -82,64 +86,170 @@ function Wordmark() {
   );
 }
 
-function relToHash(root: string, absPath: string): string {
+function relToUrl(root: string, absPath: string): string {
   const rel = path.relative(root, absPath);
   const segments = rel.split(path.sep).filter(Boolean).map(encodeURIComponent);
-  return "#/" + segments.join("/");
+  return "/" + segments.join("/");
 }
 
 /**
- * The URL hash mirrors the selection so every view is deep-linkable. Global
- * paths encode relative to ~/.claude; ghost entries live under a virtual
- * `__catalog__/…` there too; project paths use a `@project/<name>/…` sentinel
- * so back/forward and reload restore the project tab and file.
+ * Turn an absolute path into a clean, home-relative slug ("work/acme/api")
+ * by stripping the leading `/Users/<u>` or `/home/<u>`. Segments are URL-encoded.
+ * Paths outside a home dir keep their (root-stripped) real segments.
  */
-function selectionToHash(
+function homeRelSlug(abs: string): string {
+  const stripped = abs.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, "");
+  return stripped.split("/").filter(Boolean).map(encodeURIComponent).join("/");
+}
+
+/**
+ * Match a slug (possibly multi-segment) against the head of a decoded path. The
+ * project part of a URL is a home-relative path — several segments long — so we
+ * find the candidate whose slug is a prefix of the URL segments, longest wins
+ * (a project nested under another still resolves to itself), and hand back the
+ * unconsumed tail (the session id, or a file path under a project root).
+ */
+function matchBySlug<T>(
+  segs: string[],
+  candidates: { slug: string; ref: T }[],
+): { ref: T; remaining: string[] } | null {
+  let best: { ref: T; len: number } | null = null;
+  for (const c of candidates) {
+    const cs = c.slug.split("/").filter(Boolean).map(decodeURIComponent);
+    if (cs.length === 0 || cs.length > segs.length) continue;
+    if (cs.every((s, i) => s === segs[i]) && (!best || cs.length > best.len)) {
+      best = { ref: c.ref, len: cs.length };
+    }
+  }
+  return best ? { ref: best.ref, remaining: segs.slice(best.len) } : null;
+}
+
+/**
+ * The URL path mirrors the selection so every view is deep-linkable — no `#`.
+ * Session transcripts read `/projects/<home-rel project>/<session id>`; the
+ * project's own `.claude` files (Project scope) use a `/project/<home-rel>/…`
+ * sentinel; ghost catalog entries and everything else encode relative to
+ * ~/.claude. `selected.path` stays the real fs path throughout — only this URL
+ * representation changes — so the views and API calls are untouched.
+ */
+function selectionToUrl(
   claudeDir: string,
   sel: Selection,
   scope: Scope,
   activeName: string,
   projects: ProjectRootInfo[],
+  sessions: SessionsData,
 ): string {
-  if (parseGhostPath(claudeDir, sel.path)) return relToHash(claudeDir, sel.path);
+  if (parseGhostPath(claudeDir, sel.path)) return relToUrl(claudeDir, sel.path);
+
   if (scope === "project" && activeName) {
     const root = projects.find((p) => p.name === activeName)?.rootPath;
     if (root) {
       const rel = path.relative(root, sel.path);
-      if (rel === "") return "#/@project/" + encodeURIComponent(activeName);
+      const base = "/project/" + homeRelSlug(root);
+      if (rel === "") return base;
       if (!rel.startsWith("..") && !path.isAbsolute(rel)) {
-        const segs = rel.split(path.sep).filter(Boolean).map(encodeURIComponent);
-        return "#/@project/" + encodeURIComponent(activeName) + "/" + segs.join("/");
+        return base + "/" + rel.split(path.sep).filter(Boolean).map(encodeURIComponent).join("/");
       }
     }
   }
-  return relToHash(claudeDir, sel.path);
+
+  const projectsDir = path.join(claudeDir, "projects");
+  const relFromProjects = path.relative(projectsDir, sel.path);
+  if (relFromProjects === "") return "/projects";
+  if (!relFromProjects.startsWith("..") && !path.isAbsolute(relFromProjects)) {
+    const parts = relFromProjects.split(path.sep).filter(Boolean);
+    const proj = sessions.projects.find((p) => p.name === parts[0]);
+    if (proj) {
+      const slug = homeRelSlug(proj.decodedPath);
+      if (parts.length === 1) return "/projects/" + slug;
+      return "/projects/" + slug + "/" + encodeURIComponent(parts[1].replace(/\.jsonl$/, ""));
+    }
+    return "/projects/" + parts.map(encodeURIComponent).join("/");
+  }
+
+  return relToUrl(claudeDir, sel.path);
 }
 
-function hashToSelection(
+function urlToSelection(
   claudeDir: string,
-  hash: string,
+  pathname: string,
   projects: ProjectRootInfo[],
+  sessions: SessionsData,
 ): AdoptedSelection | null {
-  const raw = hash.replace(/^#\/?/, "");
-  const segs = raw.split("/").filter(Boolean).map(decodeURIComponent);
+  const segs = pathname.split("/").filter(Boolean).map(decodeURIComponent);
   if (segs.length === 0) return null;
 
-  if (segs[0] === "@project") {
-    const name = segs[1];
-    const root = name ? projects.find((p) => p.name === name)?.rootPath : undefined;
-    if (!root) return null; // stale/unknown project — caller keeps the default
-    const rest = segs.slice(2);
-    const abs = rest.length ? path.join(root, ...rest) : root;
-    const isDir = rest.length === 0 || !path.basename(abs).includes(".");
-    return { path: abs, isDir, scope: "project", project: name };
+  if (segs[0] === "project") {
+    const match = matchBySlug(
+      segs.slice(1),
+      projects.map((p) => ({ slug: homeRelSlug(p.rootPath), ref: p })),
+    );
+    if (!match) return null; // stale/unknown project — caller keeps the default
+    const { ref, remaining } = match;
+    const abs = remaining.length ? path.join(ref.rootPath, ...remaining) : ref.rootPath;
+    const isDir = remaining.length === 0 || !path.basename(abs).includes(".");
+    return { path: abs, isDir, scope: "project", project: ref.name };
+  }
+
+  if (segs[0] === "projects") {
+    const rest = segs.slice(1);
+    if (rest.length === 0)
+      return { path: path.join(claudeDir, "projects"), isDir: true, scope: "global" };
+    const match = matchBySlug(
+      rest,
+      sessions.projects.map((p) => ({ slug: homeRelSlug(p.decodedPath), ref: p })),
+    );
+    if (match) {
+      const base = path.join(claudeDir, "projects", match.ref.name);
+      if (match.remaining.length === 0) return { path: base, isDir: true, scope: "global" };
+      return { path: path.join(base, `${match.remaining[0]}.jsonl`), isDir: false, scope: "global" };
+    }
+    const abs = path.join(claudeDir, "projects", ...rest);
+    return { path: abs, isDir: !path.basename(abs).includes("."), scope: "global" };
   }
 
   const abs = path.join(claudeDir, ...segs);
   const ghost = parseGhostPath(claudeDir, abs);
   if (ghost) return { path: abs, isDir: false, scope: ghost.scope };
-  const isDir = !path.basename(abs).includes(".");
-  return { path: abs, isDir, scope: "global" };
+  return { path: abs, isDir: !path.basename(abs).includes("."), scope: "global" };
+}
+
+/**
+ * A human-readable identity for a selection, recorded into the recents atom so
+ * the ⌘K palette can offer "go back to this". Nav views get their sidebar
+ * label, sessions their title, projects their decoded path; ghost catalog
+ * entries and the root itself aren't worth returning to and record nothing.
+ */
+function describeSelection(
+  claudeDir: string,
+  sel: Selection,
+  sessions: SessionsData,
+): Omit<RecentVisit, "visitedAt"> | null {
+  if (parseGhostPath(claudeDir, sel.path)) return null;
+  const rel = path.relative(claudeDir, sel.path);
+  if (rel === "") return null;
+  if (rel.startsWith("..") || path.isAbsolute(rel)) {
+    // Project-scope selection outside ~/.claude — identify it home-relatively.
+    const detail = sel.path.replace(/^\/(?:Users|home)\/[^/]+\//, "");
+    return { path: sel.path, isDir: sel.isDir, label: path.basename(sel.path), detail };
+  }
+  const nav = NAV_ITEMS.find((n) => n.rel === rel);
+  if (nav) return { path: sel.path, isDir: sel.isDir, label: nav.label };
+  const parts = rel.split(path.sep);
+  if (parts[0] === "projects") {
+    const proj = sessions.projects.find((p) => p.name === parts[1]);
+    if (proj && parts.length === 2) {
+      const label = path.basename(proj.decodedPath) || proj.decodedPath;
+      return { path: sel.path, isDir: sel.isDir, label, detail: proj.decodedPath };
+    }
+    if (proj && parts.length === 3) {
+      const id = parts[2].replace(/\.jsonl$/, "");
+      const meta = proj.sessions.find((s) => s.id === id);
+      return { path: sel.path, isDir: sel.isDir, label: meta?.title ?? id, detail: proj.decodedPath };
+    }
+  }
+  return { path: sel.path, isDir: sel.isDir, label: path.basename(sel.path), detail: rel };
 }
 
 type ShellProps = {
@@ -177,6 +287,7 @@ export function Shell(props: ShellProps) {
   const navRef = useRef<PanelImperativeHandle | null>(null);
   const [navCollapsed, setNavCollapsed] = useAtom(navCollapsedAtom);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const isMobile = useIsMobile();
   const topBarHidden = useAtomValue(mobileTopBarHiddenAtom);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -203,7 +314,7 @@ export function Shell(props: ShellProps) {
   useEffect(() => {
     if (didInitScope.current) return;
     didInitScope.current = true;
-    if (window.location.hash.replace(/^#\/?/, "")) return; // deep link — adopt handles it
+    if (window.location.pathname.replace(/^\/+/, "")) return; // deep link — adopt handles it
     if (scope === "project" && activeRoot) setSelected({ path: activeRoot, isDir: true });
   }, [scope, activeRoot]);
 
@@ -219,32 +330,54 @@ export function Shell(props: ShellProps) {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  // Hash ⇄ selection sync (deep-linking), now scope-aware. `urlReady` gates the
-  // writer until the initial hash is adopted so a deep link isn't clobbered by
+  // URL path ⇄ selection sync (deep-linking), scope-aware. `urlReady` gates the
+  // writer until the initial path is adopted so a deep link isn't clobbered by
   // the default selection, and stays correct under Strict Mode's double effects.
+  // A `?t=<n>` on a session URL is a one-shot "scroll to turn n" hint: captured
+  // here, applied once by the transcript, then dropped by the writer (which
+  // emits a search-free URL) so the address bar stays clean afterward.
   const [urlReady, setUrlReady] = useState(false);
+  const [deepLinkTurn, setDeepLinkTurn] = useState<{ turn: number } | null>(null);
   const hasPushed = useRef(false);
   useEffect(() => {
     const adopt = () => {
-      const next = hashToSelection(rootPath, window.location.hash, projectRoots);
+      const next = urlToSelection(rootPath, window.location.pathname, projectRoots, sessions);
       if (!next) return;
       setSelected((cur) => (cur.path === next.path ? cur : { path: next.path, isDir: next.isDir }));
       setScope(next.scope);
       if (next.project) setActiveProject(next.project);
+      const t = Number(new URLSearchParams(window.location.search).get("t"));
+      if (Number.isFinite(t) && t > 0) setDeepLinkTurn({ turn: t });
     };
     adopt();
     setUrlReady(true);
-    window.addEventListener("hashchange", adopt);
-    return () => window.removeEventListener("hashchange", adopt);
-  }, [rootPath, projectRoots, setScope, setActiveProject]);
+    window.addEventListener("popstate", adopt);
+    return () => window.removeEventListener("popstate", adopt);
+  }, [rootPath, projectRoots, sessions, setScope, setActiveProject]);
   useEffect(() => {
     if (!urlReady) return;
-    const target = selectionToHash(rootPath, selected, scope, activeName, projectRoots);
-    if (window.location.hash === target) return;
+    const target = selectionToUrl(rootPath, selected, scope, activeName, projectRoots, sessions);
+    if (window.location.pathname + window.location.search === target) return;
     if (hasPushed.current) window.history.pushState(null, "", target);
     else window.history.replaceState(null, "", target);
     hasPushed.current = true;
-  }, [urlReady, rootPath, selected, scope, activeName, projectRoots]);
+  }, [urlReady, rootPath, selected, scope, activeName, projectRoots, sessions]);
+
+  // Record each visited selection for the palette's "Recent" group. Gated on
+  // urlReady so the pre-adoption default doesn't shadow a deep link's target;
+  // dedupe-by-path means revisits just float back to the top.
+  const setRecents = useSetAtom(recentsAtom);
+  useEffect(() => {
+    if (!urlReady) return;
+    const visit = describeSelection(rootPath, selected, sessions);
+    if (!visit) return;
+    setRecents((prev) =>
+      [{ ...visit, visitedAt: Date.now() }, ...prev.filter((r) => r.path !== visit.path)].slice(
+        0,
+        12,
+      ),
+    );
+  }, [urlReady, rootPath, selected, sessions, setRecents]);
 
   useEffect(() => {
     const panel = navRef.current;
@@ -301,6 +434,8 @@ export function Shell(props: ShellProps) {
       activeRoot={activeRoot}
       onSelect={(p, isDir) => setSelected({ path: p, isDir })}
       data={props}
+      deepLinkTurn={deepLinkTurn}
+      onTurnConsumed={() => setDeepLinkTurn(null)}
     />
   );
 
@@ -309,7 +444,7 @@ export function Shell(props: ShellProps) {
       <div className="flex h-dvh w-full flex-col overflow-hidden bg-background text-foreground pt-[env(safe-area-inset-top)]">
         {!topBarHidden && (
           <>
-            <header className="flex h-11 shrink-0 items-center gap-1 px-1.5">
+            <header className="flex h-bar shrink-0 items-center gap-1 px-1.5">
               <button
                 type="button"
                 onClick={() => setDrawerOpen(true)}
@@ -331,6 +466,14 @@ export function Shell(props: ShellProps) {
                 </button>
                 <PaletteToggle />
                 <ThemeToggle />
+                <button
+                  type="button"
+                  onClick={() => setSettingsOpen(true)}
+                  title="Settings"
+                  className="rounded p-2 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                >
+                  <Settings2 className="size-4" />
+                </button>
               </div>
             </header>
             <Separator />
@@ -341,7 +484,7 @@ export function Shell(props: ShellProps) {
           <div className="fixed inset-0 z-50">
             <div className="absolute inset-0 bg-black/50" onClick={() => setDrawerOpen(false)} />
             <div className="absolute inset-y-0 left-0 flex w-72 max-w-[85vw] flex-col border-r bg-background pt-[env(safe-area-inset-top)]">
-              <header className="flex h-11 shrink-0 items-center gap-1 px-3">
+              <header className="flex h-bar shrink-0 items-center gap-1 px-3">
                 <Wordmark />
                 <button
                   type="button"
@@ -369,8 +512,11 @@ export function Shell(props: ShellProps) {
           open={paletteOpen}
           onOpenChange={setPaletteOpen}
           rootPath={rootPath}
+          sessions={sessions}
+          currentPath={selected.path}
           onSelect={(p, isDir) => setSelected({ path: p, isDir })}
         />
+        <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
       </div>
     );
   }
@@ -394,14 +540,14 @@ export function Shell(props: ShellProps) {
               type="button"
               onClick={() => setNavCollapsed(false)}
               title="Expand sidebar"
-              className="flex h-10 w-full items-center justify-center text-muted-foreground transition-colors hover:text-foreground"
+              className="flex h-row w-full items-center justify-center text-muted-foreground transition-colors hover:text-foreground"
             >
               <ClaudeSpark className="logo-mark-claude size-4 shrink-0 text-brand" />
               <FlowerMark className="logo-mark-generic size-4 shrink-0 text-foreground" />
             </button>
           ) : (
             <>
-              <header className="flex shrink-0 h-10 items-center gap-1 px-3">
+              <header className="flex shrink-0 h-row items-center gap-1 px-3">
                 <Wordmark />
                 <div className="ml-auto flex items-center gap-0.5">
                   <button
@@ -412,8 +558,6 @@ export function Shell(props: ShellProps) {
                   >
                     <Search className="size-3.5" />
                   </button>
-                  <PaletteToggle />
-                  <ThemeToggle />
                   <button
                     type="button"
                     onClick={() => setNavCollapsed(true)}
@@ -429,7 +573,7 @@ export function Shell(props: ShellProps) {
                 <FileTree {...treeProps} onSelect={(p, isDir) => setSelected({ path: p, isDir })} />
               </div>
               <Separator />
-              <footer className="flex shrink-0 items-center justify-between px-3 py-2 text-[11px] text-muted-foreground">
+              <footer className="flex shrink-0 items-center gap-2 px-3 py-2 text-[11px] text-muted-foreground">
                 <a
                   href="https://github.com/alstroemeria"
                   target="_blank"
@@ -447,7 +591,20 @@ export function Shell(props: ShellProps) {
                   </svg>
                   @alstroemeria
                 </a>
-                <span className="font-mono tabular-nums text-muted-foreground/60">v0.1</span>
+                <div className="ml-auto flex items-center gap-0.5">
+                  <IndexStatusIndicator />
+                  <button
+                    type="button"
+                    onClick={() => setSettingsOpen(true)}
+                    title="Settings"
+                    className="flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+                  >
+                    <Settings2 className="size-3" />
+                  </button>
+                  <PaletteToggle />
+                  <ThemeToggle />
+                  <span className="ml-1 font-mono tabular-nums text-muted-foreground/60">v0.1</span>
+                </div>
               </footer>
             </>
           )}
@@ -461,8 +618,11 @@ export function Shell(props: ShellProps) {
         open={paletteOpen}
         onOpenChange={setPaletteOpen}
         rootPath={rootPath}
+        sessions={sessions}
+        currentPath={selected.path}
         onSelect={(p, isDir) => setSelected({ path: p, isDir })}
       />
+      <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
       <SpendTicker />
     </div>
   );
@@ -482,6 +642,8 @@ function PathContent({
   activeRoot,
   onSelect,
   data,
+  deepLinkTurn,
+  onTurnConsumed,
 }: {
   absPath: string;
   isDir: boolean;
@@ -491,6 +653,8 @@ function PathContent({
   activeRoot?: string;
   onSelect: (p: string, isDir: boolean) => void;
   data: ShellProps;
+  deepLinkTurn?: { turn: number } | null;
+  onTurnConsumed?: () => void;
 }) {
   // Ghost entries (catalog nodes not on disk) render a pure education panel.
   const ghost = parseGhostPath(rootPath, absPath);
@@ -538,6 +702,8 @@ function PathContent({
         projectsPath={path.join(rootPath, "projects")}
         focus={rel === "projects" ? "" : rel.slice("projects/".length)}
         onSelect={onSelect}
+        deepLinkTurn={deepLinkTurn}
+        onTurnConsumed={onTurnConsumed}
       />
     );
   }

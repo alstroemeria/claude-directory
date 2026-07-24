@@ -11,6 +11,7 @@ import {
   MarkdownScroll,
   MasterDetail,
   SidebarHeader,
+  PaneHint,
 } from "@/components/file-browser";
 
 const TYPE_STYLES: Record<MemoryType, string> = {
@@ -128,14 +129,12 @@ export function MemoryView({ data, rootPath }: { data: MemoryData; rootPath: str
       }
       detail={
         <>
-          <div className="flex h-10 items-center px-4 border-b text-[11px] text-muted-foreground shrink-0">
-            <span className="truncate">
-              Memories are persistent notes Claude saves across sessions — global (<span className="font-mono">~/.claude/memory</span>)
-              and per project (<span className="font-mono">projects/&lt;project&gt;/memory</span>):{" "}
-              <span className="font-mono">user</span>, <span className="font-mono">feedback</span>,{" "}
-              <span className="font-mono">project</span>, <span className="font-mono">reference</span>.
-            </span>
-          </div>
+          <PaneHint>
+            Memories are persistent notes Claude saves across sessions — global (<span className="font-mono">~/.claude/memory</span>)
+            and per project (<span className="font-mono">projects/&lt;project&gt;/memory</span>):{" "}
+            <span className="font-mono">user</span>, <span className="font-mono">feedback</span>,{" "}
+            <span className="font-mono">project</span>, <span className="font-mono">reference</span>.
+          </PaneHint>
           {current ? (
             <MemoryDetail entry={current} />
           ) : showIndex && data.index ? (

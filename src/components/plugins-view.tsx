@@ -8,6 +8,7 @@ import {
   ListButton,
   MasterDetail,
   SidebarHeader,
+  PaneHint,
 } from "@/components/file-browser";
 import type { MarketplaceEntry, PluginEntry, PluginsData } from "@/lib/plugins";
 
@@ -126,12 +127,10 @@ export function PluginsView({ data, rootPath }: { data: PluginsData; rootPath: s
       }
       detail={
         <>
-          <div className="flex h-10 items-center px-4 border-b text-[11px] text-muted-foreground shrink-0">
-            <span className="truncate">
-              Plugins extend Claude Code with skills, agents, and MCP servers. State lives under{" "}
-              <span className="font-mono">~/.claude/plugins/</span>.
-            </span>
-          </div>
+          <PaneHint>
+            Plugins extend Claude Code with skills, agents, and MCP servers. State lives under{" "}
+            <span className="font-mono">~/.claude/plugins/</span>.
+          </PaneHint>
           {currentPlugin ? (
             <PluginDetail entry={currentPlugin} rootPath={rootPath} />
           ) : currentMarketplace ? (

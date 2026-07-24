@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Liveline } from "liveline";
 import { EmptyDetail } from "@/components/file-browser";
+import { Separator } from "@/components/ui/separator";
 import { cn } from "@/lib/utils";
 import { useLivelineColor } from "@/lib/use-liveline-color";
 import type { DailyActivity, StatsData } from "@/lib/stats";
@@ -55,13 +56,14 @@ export function StatsView({ data }: { data: StatsData | null }) {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <header className="shrink-0 flex h-10 items-center gap-2 px-4 border-b border-border">
+      <header className="shrink-0 flex h-row items-center gap-2 px-4">
         <span className="text-sm font-medium">Usage stats</span>
         <span className="text-[11px] text-muted-foreground truncate">
           aggregated from <span className="font-mono">~/.claude/stats-cache.json</span>
           {data.lastComputedDate && ` · through ${data.lastComputedDate}`}
         </span>
       </header>
+      <Separator />
 
       <div className="flex-1 min-h-0 overflow-y-auto">
         {/* KPI row */}

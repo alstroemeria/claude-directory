@@ -12,6 +12,7 @@ import {
   SidebarHeader,
   formatBytes,
   formatDate,
+  PaneHint,
 } from "@/components/file-browser";
 import { cn } from "@/lib/utils";
 import type { HookConfig, HookFile, HooksData } from "@/lib/hooks";
@@ -115,12 +116,10 @@ export function HooksView({ data, rootPath }: { data: HooksData; rootPath: strin
       }
       detail={
         <>
-          <div className="flex h-10 items-center px-4 border-b text-[11px] text-muted-foreground shrink-0">
-            <span className="truncate">
-              Hooks are shell commands Claude Code runs around tool calls (e.g. <span className="font-mono">PreToolUse</span>,{" "}
-              <span className="font-mono">PostToolUse</span>). Configured in <span className="font-mono">settings.json</span>; scripts and logs sit in <span className="font-mono">~/.claude/hooks/</span>.
-            </span>
-          </div>
+          <PaneHint>
+            Hooks are shell commands Claude Code runs around tool calls (e.g. <span className="font-mono">PreToolUse</span>,{" "}
+            <span className="font-mono">PostToolUse</span>). Configured in <span className="font-mono">settings.json</span>; scripts and logs sit in <span className="font-mono">~/.claude/hooks/</span>.
+          </PaneHint>
           {current ? (
             <ConfiguredDetail hook={current} files={data.files} rootPath={rootPath} />
           ) : currentFile ? (

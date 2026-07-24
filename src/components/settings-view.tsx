@@ -65,7 +65,7 @@ export function SettingsView({ data, rootPath }: { data: SettingsData; rootPath:
             </>
           }
         />
-        <div className="flex shrink-0 h-10 items-center gap-1.5 px-4">
+        <div className="flex shrink-0 h-row items-center gap-1.5 px-4">
           <Toggle active={tab === "parsed"} onClick={() => setTab("parsed")}>
             parsed
           </Toggle>

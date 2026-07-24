@@ -2,7 +2,9 @@
 
 import path from "path";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, Loader2, Search } from "lucide-react";
+import { useAtomValue } from "jotai";
+import { ArrowRight, History, Loader2, Search } from "lucide-react";
+import { recentsAtom, type RecentVisit } from "@/store/atoms";
 import {
   Command,
   CommandEmpty,
@@ -15,11 +17,12 @@ import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/kbd";
 import { Separator } from "@/components/ui/separator";
 import type { SearchHit } from "@/lib/search";
+import type { SessionsData } from "@/lib/sessions";
 
 /** Views reachable from the sidebar, addressed by their path relative to root. */
 type NavItem = { rel: string; label: string; isDir: boolean };
 
-const NAV_ITEMS: NavItem[] = [
+export const NAV_ITEMS: NavItem[] = [
   { rel: "projects", label: "Sessions", isDir: true },
   { rel: "search", label: "Search", isDir: false },
   { rel: "memory", label: "Memory", isDir: true },
@@ -88,16 +91,22 @@ export function CommandPalette({
   open,
   onOpenChange,
   rootPath,
+  sessions,
+  currentPath,
   onSelect,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   rootPath: string;
+  sessions: SessionsData;
+  /** The selection currently on screen — filtered out of Recent (no point offering it). */
+  currentPath?: string;
   onSelect: (path: string, isDir: boolean) => void;
 }) {
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<ResultState>({ kind: "idle" });
   const seq = useRef(0);
+  const recents = useAtomValue(recentsAtom);
 
   // Fresh state each time the palette opens.
   useEffect(() => {
@@ -134,13 +143,47 @@ export function CommandPalette({
     return () => clearTimeout(t);
   }, [query, runSearch]);
 
+  // Idle state leads with recency: what you visited last, padded with the
+  // most recently active sessions so the list is useful even with no history.
+  // Session labels are refreshed from live data (ai-titles often land late).
+  const recentItems = useMemo<RecentVisit[]>(() => {
+    if (query.trim()) return [];
+    const liveSessions = new Map<string, RecentVisit>();
+    for (const p of sessions.projects) {
+      for (const s of p.sessions) {
+        const abs = path.join(rootPath, "projects", p.name, `${s.id}.jsonl`);
+        liveSessions.set(abs, {
+          path: abs,
+          isDir: false,
+          label: s.title ?? s.id,
+          detail: p.decodedPath,
+          visitedAt: s.mtimeMs,
+        });
+      }
+    }
+    const visited = recents
+      .filter((r) => r.path !== currentPath)
+      .map((r) => {
+        const live = liveSessions.get(r.path);
+        return live ? { ...live, visitedAt: r.visitedAt } : r;
+      });
+    const seen = new Set(visited.map((r) => r.path));
+    if (currentPath) seen.add(currentPath);
+    const fill = [...liveSessions.values()]
+      .filter((s) => !seen.has(s.path))
+      .sort((a, b) => b.visitedAt - a.visitedAt);
+    return [...visited, ...fill].slice(0, 8);
+  }, [query, recents, sessions, rootPath, currentPath]);
+
+  // With recents on top, the idle "Go to" list shrinks to the essentials —
+  // every view is still one keystroke away, and the sidebar lists them all.
   const navMatches = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return NAV_ITEMS;
+    if (!q) return recentItems.length > 0 ? NAV_ITEMS.slice(0, 5) : NAV_ITEMS;
     return NAV_ITEMS.filter(
       (n) => n.label.toLowerCase().includes(q) || n.rel.toLowerCase().includes(q),
     ).slice(0, 4);
-  }, [query]);
+  }, [query, recentItems.length]);
 
   const openHit = useCallback(
     (hit: SearchHit) => {
@@ -173,7 +216,7 @@ export function CommandPalette({
       >
         <DialogTitle className="sr-only">Search and navigate</DialogTitle>
         <Command shouldFilter={false}>
-          <div className="flex h-11 shrink-0 items-center gap-2 px-3">
+          <div className="flex h-bar shrink-0 items-center gap-2 px-3">
             <Search className="size-3.5 shrink-0 text-muted-foreground" />
             <CommandInput
               autoFocus
@@ -196,6 +239,35 @@ export function CommandPalette({
                   ? results.message
                   : "No matches."}
             </CommandEmpty>
+
+            {recentItems.length > 0 && (
+              <CommandGroup heading="Recent">
+                {recentItems.map((item) => (
+                  <CommandItem
+                    key={item.path}
+                    value={`recent:${item.path}`}
+                    onSelect={() => {
+                      onSelect(item.path, item.isDir);
+                      onOpenChange(false);
+                    }}
+                  >
+                    <History className="size-3.5 shrink-0 text-muted-foreground" />
+                    <span className="truncate">{item.label}</span>
+                    {item.detail && (
+                      <span className="min-w-0 flex-1 truncate text-right font-mono text-[10px] text-muted-foreground">
+                        {item.detail.replace(/^\/(?:Users|home)\/[^/]+\//, "")}
+                      </span>
+                    )}
+                    <span
+                      className="ml-auto shrink-0 text-[10px] tabular-nums text-muted-foreground"
+                      title={new Date(item.visitedAt).toLocaleString()}
+                    >
+                      {formatAge(item.visitedAt)}
+                    </span>
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            )}
 
             {navMatches.length > 0 && (
               <CommandGroup heading="Go to">

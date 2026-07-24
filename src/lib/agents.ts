@@ -26,19 +26,23 @@ export async function readAgents(): Promise<AgentsData> {
       names
         .filter((n) => n.endsWith(".md"))
         .map(async (file) => {
-          const raw = await fs.readFile(path.join(agentsDir, file), "utf8");
-          const { fields, body } = parseFrontmatter(raw);
-          return {
-            file,
-            name: fields.name ?? file.replace(/\.md$/, ""),
-            description: stripQuotes(fields.description ?? ""),
-            model: fields.model || undefined,
-            color: fields.color || undefined,
-            body,
-          } satisfies AgentEntry;
+          try {
+            const raw = await fs.readFile(path.join(agentsDir, file), "utf8");
+            const { fields, body } = parseFrontmatter(raw);
+            return {
+              file,
+              name: fields.name ?? file.replace(/\.md$/, ""),
+              description: stripQuotes(fields.description ?? ""),
+              model: fields.model || undefined,
+              color: fields.color || undefined,
+              body,
+            } satisfies AgentEntry;
+          } catch {
+            return null; // one unreadable agent shouldn't hide the rest
+          }
         }),
     );
-    entries = reads;
+    entries = reads.filter((e) => e !== null);
     entries.sort((a, b) => a.name.localeCompare(b.name));
   } catch {
     // agents dir missing — return empty

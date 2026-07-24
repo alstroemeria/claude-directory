@@ -60,6 +60,28 @@ export const spendScopeAtom = atomWithStorage<SpendScope>(
   { getOnInit: true },
 );
 
+/**
+ * Recently visited selections, newest first, deduped by path and capped — the
+ * shell records every navigation here; the ⌘K palette's idle state reads it so
+ * the first items offered are "go back to what you were just doing" rather
+ * than the full static nav list. Labels are captured at visit time (session
+ * title, view name, or basename); the palette refreshes session titles from
+ * live data when it renders.
+ */
+export type RecentVisit = {
+  /** Absolute fs path of the selection — the identity used for dedupe. */
+  path: string;
+  isDir: boolean;
+  label: string;
+  /** Secondary line: project path or ~/.claude-relative path. */
+  detail?: string;
+  visitedAt: number;
+};
+
+export const recentsAtom = atomWithStorage<RecentVisit[]>("claude-directory-recents", [], undefined, {
+  getOnInit: true,
+});
+
 export type Palette = "mono" | "claude";
 
 /**

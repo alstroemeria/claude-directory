@@ -17,7 +17,7 @@ import { readCommands } from "@/lib/commands";
 import { readJobs } from "@/lib/jobs";
 import { readStats } from "@/lib/stats";
 import { listProjectRoots } from "@/lib/project-scope";
-import { Shell } from "./shell";
+import { Shell } from "../shell";
 
 export const dynamic = "force-dynamic";
 
@@ -42,7 +42,9 @@ export default async function Page() {
     jobs,
     stats,
   ] = await Promise.all([
-    listDir(claudeDir),
+    // ~/.claude may not exist yet (brand-new machine, or CLAUDE_CONFIG_DIR
+    // pointing at a fresh fixture) — render the empty dashboard, not a 500.
+    listDir(claudeDir).catch(() => []),
     listProjectRoots(),
     readMemory(),
     readProjects(),

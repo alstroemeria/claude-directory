@@ -1,8 +1,10 @@
 node_modules/
 .next/
+.next-fixture/
 out/
 *.tsbuildinfo
 .DS_Store
 .env*.local
 .claude/
+.fixtures/
 TOKEN-AUDIT.md

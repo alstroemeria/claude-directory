@@ -493,7 +493,7 @@ export function FileTree({
 
   return (
     <div className="flex h-full flex-col min-h-0">
-      <div className="flex items-center gap-1 px-2 py-1.5 shrink-0">
+      <div className="flex h-row items-center gap-1 px-2 shrink-0">
         <div className="flex flex-1 gap-0.5">
           <ScopeTab active={scope === "global"} onClick={() => onScopeChange("global")}>
             Global
