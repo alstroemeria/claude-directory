@@ -1,17 +1,29 @@
 name: Release
 
-# Publishes @alstroemeria/claude-directory to npm whenever the version in
-# package.json is bumped above what npm already has, then cuts a matching
-# GitHub release. Optionally bumps a Homebrew tap formula (see update-homebrew).
+# Publishes @alstroemeria/claude-directory to npm and cuts a matching GitHub
+# release whenever the version in package.json isn't on npm yet.
 #
-# One-time setup to enable publishing (until then the publish job is SKIPPED,
-# not failed, so pushes stay green):
-#   1. Add an NPM_TOKEN repo secret (npm automation token).
-#   2. Set a repo variable NPM_PUBLISH=true.
-#   3. To also get npm provenance, make this repo PUBLIC and add `--provenance`
-#      back to the publish command below (provenance requires a public repo).
-# The build (next build + prepare-standalone) runs via the package's
-# prepublishOnly script during `pnpm publish`.
+# Auth is npm TRUSTED PUBLISHING (OIDC) — there is no NPM_TOKEN. The runner
+# exchanges a short-lived GitHub OIDC token for npm publish rights, so nothing
+# long-lived is stored and no 2FA OTP is needed. Provenance is attached
+# automatically, so the npm page links the tarball back to the exact commit.
+#
+# One-time setup (already done if publishing works): on npmjs.com, package
+# Settings -> Trusted Publisher -> GitHub Actions, with
+#   organization/user: alstroemeria
+#   repository:        claude-directory
+#   workflow:          release.yml
+# That config change itself requires interactive 2FA in the browser.
+#
+# Why not a token: npm removed classic automation tokens, and granular
+# 2FA-bypass tokens are being deprecated for publishing (npm changelog,
+# 2026-07-08) — direct publish goes away around January 2027. OIDC is the
+# supported path forward.
+#
+# The two gates are independent, so this also backfills a GitHub release for a
+# version that was published manually before this workflow existed.
+#
+# Optionally bumps a Homebrew tap formula (see update-homebrew).
 
 on:
   push:
@@ -25,10 +37,11 @@ permissions:
 
 jobs:
   check-release:
-    name: Check for new version
+    name: Check npm and releases
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
+      should_publish: ${{ steps.check.outputs.should_publish }}
       should_release: ${{ steps.check.outputs.should_release }}
       version: ${{ steps.check.outputs.version }}
     steps:
@@ -38,35 +51,47 @@ jobs:
         with:
           node-version: 22
 
-      - name: Compare package.json version to npm
+      - name: Check npm and existing releases
         id: check
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          LOCAL_VERSION=$(node -p "require('./package.json').version")
+          VERSION=$(node -p "require('./package.json').version")
           PKG_NAME=$(node -p "require('./package.json').name")
+          TAG="v${VERSION}"
           echo "Package: $PKG_NAME"
-          echo "Local version: $LOCAL_VERSION"
+          echo "package.json version: $VERSION"
 
-          NPM_VERSION=$(npm view "$PKG_NAME" version 2>/dev/null || echo "0.0.0")
-          echo "npm version: $NPM_VERSION"
-
-          if [ "$LOCAL_VERSION" != "$NPM_VERSION" ]; then
-            echo "Version changed: $NPM_VERSION -> $LOCAL_VERSION"
-            echo "should_release=true" >> "$GITHUB_OUTPUT"
+          # Publish only if this exact version is absent from npm. npm forbids
+          # republishing a version, so this must be an existence check, not a
+          # comparison against `latest`.
+          if npm view "${PKG_NAME}@${VERSION}" version >/dev/null 2>&1; then
+            echo "npm already has $VERSION — nothing to publish"
+            echo "should_publish=false" >> "$GITHUB_OUTPUT"
           else
-            echo "Version unchanged on npm, skipping publish"
-            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            echo "npm does not have $VERSION — will publish"
+            echo "should_publish=true" >> "$GITHUB_OUTPUT"
           fi
-          echo "version=$LOCAL_VERSION" >> "$GITHUB_OUTPUT"
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "GitHub release $TAG already exists"
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "No GitHub release $TAG — will create"
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+          fi
+
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
   publish:
-    name: Publish to npm and GitHub
+    name: Publish to npm
     needs: check-release
-    # Gated on NPM_PUBLISH so it stays skipped (not failed) until you opt in.
-    if: needs.check-release.outputs.should_release == 'true' && vars.NPM_PUBLISH == 'true'
+    if: needs.check-release.outputs.should_publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
-      contents: write # create the GitHub release
+      contents: read
+      id-token: write # required for trusted publishing (OIDC)
     steps:
       - uses: actions/checkout@v4
 
@@ -78,40 +103,66 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
+          # Needed so npm writes registry config the OIDC exchange can use.
           registry-url: "https://registry.npmjs.org"
+
+      # node 22 ships npm 10.x; trusted publishing needs >= 11.5.1. Pinned to
+      # the 11 line rather than @latest to avoid npm 12's changed install
+      # defaults landing here unannounced.
+      - name: Upgrade npm for trusted publishing
+        run: |
+          npm install -g npm@11
+          npm --version
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      # `pnpm publish` runs the package's prepublishOnly script, which does
-      # `next build && node scripts/prepare-standalone.mjs`, so the packaged
-      # .next/standalone runtime is rebuilt fresh here.
-      # Add `--provenance` once this repo is public (provenance requires it, and
-      # the id-token: write permission).
+      # `npm publish`, not `pnpm publish` — pnpm 9 does not implement the OIDC
+      # exchange. npm runs the package's prepublishOnly script, which does
+      # `next build --webpack && node scripts/prepare-standalone.mjs`, so the
+      # packaged .next/standalone runtime is rebuilt fresh here.
+      # No NODE_AUTH_TOKEN: credentials come from the OIDC exchange.
       - name: Publish to npm
-        run: pnpm publish --no-git-checks --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish --access public
 
-      - name: Create GitHub release
-        run: |
-          TAG="v${{ needs.check-release.outputs.version }}"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG already exists, skipping"
-          else
-            gh release create "$TAG" --title "$TAG" --generate-notes
-          fi
+  release:
+    name: Create GitHub release
+    needs: [check-release, publish]
+    # Runs even when `publish` was skipped, so a version published manually
+    # still gets its GitHub release. Skipped needs would otherwise skip this.
+    if: |
+      needs.check-release.outputs.should_release == 'true'
+      && !failure() && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # create the release and its tag
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # --generate-notes needs history to diff against the last tag
+
+      - name: Create release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v${{ needs.check-release.outputs.version }}"
+          gh release create "$TAG" \
+            --title "$TAG" \
+            --target "$GITHUB_SHA" \
+            --generate-notes
 
-  # Optional: bump the Homebrew tap formula after a successful publish.
+  # Optional: bump the Homebrew tap formula after a release.
   # Enable by setting a repo variable HOMEBREW_TAP_REPO (e.g. "alstroemeria/homebrew-tap")
   # and a secret HOMEBREW_TAP_TOKEN (a PAT with contents:write on that tap repo).
   # Leave the variable unset to skip this job entirely.
   update-homebrew:
     name: Bump Homebrew formula
-    needs: [check-release, publish]
-    if: needs.check-release.outputs.should_release == 'true' && vars.HOMEBREW_TAP_REPO != ''
+    needs: [check-release, release]
+    if: |
+      needs.check-release.outputs.should_release == 'true'
+      && vars.HOMEBREW_TAP_REPO != ''
+      && !failure() && !cancelled()
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -121,7 +172,7 @@ jobs:
           VERSION="${{ needs.check-release.outputs.version }}"
           URL="https://registry.npmjs.org/@alstroemeria/claude-directory/-/claude-directory-${VERSION}.tgz"
           echo "Tarball: $URL"
-          # npm can take a moment to propagate the new tarball after publish.
+          # npm can take a moment to propagate a freshly published tarball.
           for i in $(seq 1 12); do
             if curl -fsSL "$URL" -o pkg.tgz; then
               echo "Downloaded on attempt $i"

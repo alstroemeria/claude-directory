@@ -136,7 +136,13 @@ namespaced by a hash of `CLAUDE_CONFIG_DIR`, so they never mix with your real ho
 
 ### Releasing
 
-Publishing is automated by [`.github/workflows/release.yml`](.github/workflows/release.yml): bump `version` in `package.json`, merge to `main`, and CI compares it to npm — if it changed, it rebuilds the standalone runtime (via `prepublishOnly`), publishes to npm with provenance, and cuts a matching GitHub release. Set an `NPM_TOKEN` repo secret to enable publishing. Optionally set the `HOMEBREW_TAP_REPO` variable and `HOMEBREW_TAP_TOKEN` secret to auto-bump the Homebrew formula — see [`packaging/homebrew/`](packaging/homebrew/).
+Publishing is automated by [`.github/workflows/release.yml`](.github/workflows/release.yml): bump `version` in `package.json`, merge to `main`, and CI publishes it if npm doesn't have that version yet — rebuilding the standalone runtime via `prepublishOnly` — then cuts a matching GitHub release. The two steps are gated independently, so a version published by hand still gets its release.
+
+Auth is npm [trusted publishing](https://docs.npmjs.com/trusted-publishers) (OIDC): the runner exchanges a short-lived GitHub identity token for publish rights, so there is no `NPM_TOKEN` to store or rotate, no 2FA prompt to answer, and provenance is attached automatically. It requires a one-time setup on npmjs.com — package **Settings → Trusted Publisher → GitHub Actions**, with organization `alstroemeria`, repository `claude-directory`, workflow `release.yml`.
+
+To publish by hand instead, run `npm login` then `npm publish`, and let it prompt for the 2FA code rather than passing `--otp` — the `prepublishOnly` build runs first, and a pre-typed code expires before the upload.
+
+Optionally set the `HOMEBREW_TAP_REPO` variable and `HOMEBREW_TAP_TOKEN` secret to auto-bump the Homebrew formula — see [`packaging/homebrew/`](packaging/homebrew/).
 
 ## Inspiration
 
