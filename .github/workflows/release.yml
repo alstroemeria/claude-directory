@@ -118,18 +118,50 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       # `npm publish`, not `pnpm publish` — pnpm 9 does not implement the OIDC
-      # exchange. npm runs the package's prepublishOnly script, which does
+      # exchange. npm runs the package's prepack script, which does
       # `next build --webpack && node scripts/prepare-standalone.mjs`, so the
-      # packaged .next/standalone runtime is rebuilt fresh here.
+      # packaged .next/standalone runtime is rebuilt fresh here. It's prepack
+      # rather than prepublishOnly so that `npm pack` — what CI and
+      # `pnpm verify:release` use — produces a byte-identical artifact instead of
+      # a tarball with no runtime in it.
       # No NODE_AUTH_TOKEN: credentials come from the OIDC exchange.
       - name: Publish to npm
         run: npm publish --access public
 
+  # Installs what npm actually served — cold cache, throwaway prefix, outside any
+  # checkout — and boots it. Publishing is irreversible, so this can't prevent a
+  # bad release; it fails loudly within minutes and blocks the GitHub release and
+  # Homebrew bump below, so a broken version never gets advertised as one.
+  verify-published:
+    name: Verify the published package
+    needs: [check-release, publish]
+    if: needs.check-release.outputs.should_publish == 'true' && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # Same script as the PR gate in ci.yml and `pnpm verify:release`, pointed at
+      # the registry instead of a local tarball. Retries absorb the propagation
+      # delay between a successful publish and the tarball being fetchable.
+      - name: Install from the registry and boot
+        env:
+          SMOKE_EXPECT_VERSION: ${{ needs.check-release.outputs.version }}
+          SMOKE_INSTALL_RETRIES: "12"
+        run: |
+          ./scripts/smoke-package.sh \
+            "@alstroemeria/claude-directory@${{ needs.check-release.outputs.version }}"
+
   release:
     name: Create GitHub release
-    needs: [check-release, publish]
-    # Runs even when `publish` was skipped, so a version published manually
-    # still gets its GitHub release. Skipped needs would otherwise skip this.
+    needs: [check-release, publish, verify-published]
+    # Runs even when `publish` and `verify-published` were skipped, so a version
+    # published manually still gets its GitHub release. Skipped needs would
+    # otherwise skip this; a FAILED verify-published correctly blocks it.
     if: |
       needs.check-release.outputs.should_release == 'true'
       && !failure() && !cancelled()

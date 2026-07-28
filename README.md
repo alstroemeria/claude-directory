@@ -134,13 +134,35 @@ alias claude-fake='<repo>/scripts/claude-fake.sh'
 Fixture runs are fully isolated: the search index, dashboard state, and default port are all
 namespaced by a hash of `CLAUDE_CONFIG_DIR`, so they never mix with your real home's data.
 
+### Verifying a release
+
+One command switches from developing to verifying, and it will not disturb a running dev server or your real `~/.claude` state:
+
+```bash
+pnpm verify:release            # pack committed HEAD — what merging to main would publish
+pnpm verify:release --dirty    # pack your uncommitted work instead
+pnpm verify:published          # install what npm actually served and boot that
+```
+
+`verify:release` builds in a throwaway git worktree (`.verify/`, reused across runs) because `next dev` holds an exclusive lock on `distDir`, then hands the tarball to [`scripts/smoke-package.sh`](scripts/smoke-package.sh) — which installs it into a temp prefix with a cold npm cache, boots it from *outside* the checkout, and asserts the standalone runtime shipped, the dashboard renders, static assets resolve, and `dashboard stop` cleans up. Everything it touches lives under one `mktemp` dir, `$HOME` included, so it leaves nothing behind.
+
+Running the CLI from the repo is *not* a substitute: from a checkout, `bin/claude-directory.js` resolves `next` and the search engine out of the repo's `node_modules`, so a package that ships no runtime at all still looks healthy.
+
+That same script is the gate in all three places — [`ci.yml`](.github/workflows/ci.yml) runs it on every PR against a freshly packed tarball (and again on Node 20.9, the `engines` floor), and [`release.yml`](.github/workflows/release.yml) runs it once more against the published version. So a green PR, a green release, and a green local run all mean the same thing.
+
 ### Releasing
 
-Publishing is automated by [`.github/workflows/release.yml`](.github/workflows/release.yml): bump `version` in `package.json`, merge to `main`, and CI publishes it if npm doesn't have that version yet — rebuilding the standalone runtime via `prepublishOnly` — then cuts a matching GitHub release. The two steps are gated independently, so a version published by hand still gets its release.
+Because `version` is effectively the publish button, a bump travels alone: feature PRs leave it untouched, and a release PR changes nothing but `package.json` (plus `pnpm-lock.yaml` / `CHANGELOG.md` if relevant). [`scripts/check-release-pr.sh`](scripts/check-release-pr.sh) enforces that on every PR — and also rejects a sideways or backwards bump, or one to a version npm already has, which would silently publish nothing. Run it yourself with `pnpm check:release-pr`.
+
+Bump when a package user would notice — a feature, a fix they'd hit, or a change to `bin/`, `install.sh`, the standalone layout, or the Node floor. Docs, CI, fixtures, and behavior-preserving refactors ride along with the next real release. There is no need to spend a version number on testing the pipeline: `pnpm verify:release` covers the artifact, `pnpm verify:published` covers the registry, and `release.yml` is a safe no-op via **workflow_dispatch** when the version already exists.
+
+Publishing is automated by [`.github/workflows/release.yml`](.github/workflows/release.yml): bump `version` in `package.json`, merge to `main`, and CI publishes it if npm doesn't have that version yet — rebuilding the standalone runtime via `prepack` — then verifies the published package before cutting a matching GitHub release. Because publishing is irreversible, that post-publish check can't block a bad upload; it fails loudly within minutes and withholds the GitHub release and Homebrew bump, so a broken version is never advertised as one. The gates are otherwise independent, so a version published by hand still gets its release.
+
+The build hangs off `prepack`, not `prepublishOnly`, so `npm pack` produces the same artifact `npm publish` uploads (same file list, same runtime; shasums still differ, since the build isn't reproducible). With `prepublishOnly` it did not: `npm pack` skipped it and produced a 9.8 kB tarball containing `bin/` and no runtime — one that installs fine and dies on first run. Published releases were unaffected, but every local pack-based check was worthless.
 
 Auth is npm [trusted publishing](https://docs.npmjs.com/trusted-publishers) (OIDC): the runner exchanges a short-lived GitHub identity token for publish rights, so there is no `NPM_TOKEN` to store or rotate, no 2FA prompt to answer, and provenance is attached automatically. It requires a one-time setup on npmjs.com — package **Settings → Trusted Publisher → GitHub Actions**, with organization `alstroemeria`, repository `claude-directory`, workflow `release.yml`.
 
-To publish by hand instead, run `npm login` then `npm publish`, and let it prompt for the 2FA code rather than passing `--otp` — the `prepublishOnly` build runs first, and a pre-typed code expires before the upload.
+To publish by hand instead, run `npm login` then `npm publish`, and let it prompt for the 2FA code rather than passing `--otp` — the `prepack` build runs first, and a pre-typed code expires before the upload.
 
 Optionally set the `HOMEBREW_TAP_REPO` variable and `HOMEBREW_TAP_TOKEN` secret to auto-bump the Homebrew formula — see [`packaging/homebrew/`](packaging/homebrew/).
 

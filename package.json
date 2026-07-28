@@ -51,7 +51,11 @@
     "audit:analyze": "tsx scripts/audit/analyze.ts",
     "audit:report": "tsx scripts/audit/report.ts",
     "token-audit": "tsx scripts/audit/collect.ts --verify && tsx scripts/audit/analyze.ts --validate && tsx scripts/audit/report.ts",
-    "prepublishOnly": "next build --webpack && node scripts/prepare-standalone.mjs"
+    "verify:release": "./scripts/verify-release.sh",
+    "verify:published": "./scripts/verify-published.sh",
+    "smoke:package": "./scripts/smoke-package.sh",
+    "check:release-pr": "./scripts/check-release-pr.sh",
+    "prepack": "next build --webpack && node scripts/prepare-standalone.mjs"
   },
   "devDependencies": {
     "@radix-ui/react-popover": "^1.1.15",
