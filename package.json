@@ -1,6 +1,6 @@
 {
   "name": "@alstroemeria/claude-directory",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Explore your Claude Code home (~/.claude) — a local, read-only, educational dashboard for sessions, transcripts, agents, skills, hooks, commands, memory, todos, plans, and history, with an explain mode aligned to Anthropic's official .claude directory docs. Unofficial; not affiliated with Anthropic.",
   "license": "MIT",
   "author": "Jacky Mok",
