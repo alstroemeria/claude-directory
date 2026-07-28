@@ -1,7 +1,15 @@
 name: CI
 
-# Verifies the app builds and the packaged standalone runtime is producible.
-# Runs on PRs and pushes to main so a broken build is caught before release.
+# Packs the release artifact the same way `npm publish` does, then installs and
+# boots it to prove it actually serves the dashboard.
+#
+# This is the release gate. Pushing a version bump to main auto-publishes via
+# OIDC (release.yml), so there is no manual packaging step left to catch a broken
+# tarball — the PR has to catch it. Verification is scripts/smoke-package.sh,
+# the same script `pnpm verify:release` runs locally and release.yml runs again
+# against the published package, so all three mean the same thing.
+#
+# `next build` typechecks, so there is no separate tsc job here.
 
 on:
   push:
@@ -13,8 +21,29 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    name: Build standalone
+  # Version bumps must travel alone, since merging one publishes it. Runs first
+  # and cheaply — no install, no build — so a mixed PR fails in seconds.
+  release-pr:
+    name: Release PR hygiene
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the check diffs against the merge base
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Check version bump isolation
+        run: |
+          git fetch --no-tags origin "${{ github.base_ref }}"
+          ./scripts/check-release-pr.sh "origin/${{ github.base_ref }}"
+
+  package:
+    name: Pack and boot the release artifact
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -32,11 +61,42 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build
-        run: pnpm run build
+      # `npm pack` runs the prepack script (next build + prepare-standalone), so
+      # this exercises the exact code path `npm publish` takes in release.yml —
+      # no separate build step to drift out of sync with it.
+      - name: Pack
+        run: npm pack
 
-      - name: Prepare standalone runtime
-        run: node scripts/prepare-standalone.mjs
+      - name: Boot the packaged artifact
+        run: ./scripts/smoke-package.sh ./alstroemeria-claude-directory-*.tgz
 
-      - name: Smoke-check the CLI
-        run: node ./bin/claude-directory.js --version
+      # Shared with node-floor below, and keeps the verified tarball downloadable
+      # so a release can be inspected against what its PR actually tested.
+      - name: Upload tarball
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-tarball
+          path: ./*.tgz
+          retention-days: 14
+
+  # engines.node says >= 20.9; this proves that floor is honest. Boots the exact
+  # tarball the job above verified — same bytes, older runtime — so it costs a
+  # download instead of a second build.
+  node-floor:
+    name: Boot on Node 20.9 (engines floor)
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20.9.0
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: package-tarball
+
+      - name: Boot the packaged artifact
+        run: ./scripts/smoke-package.sh ./alstroemeria-claude-directory-*.tgz

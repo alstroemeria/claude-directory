@@ -7,4 +7,7 @@ out/
 .env*.local
 .claude/
 .fixtures/
+# Throwaway worktree + tarball produced by `pnpm verify:release`.
+.verify/
+*.tgz
 TOKEN-AUDIT.md
